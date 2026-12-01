@@ -183,6 +183,11 @@ has the following fields:</p>
 </li>
 </ul>
 </li>
+<li><a href="#webhook-error-metrics">Webhook Error Metrics</a>
+<ul>
+<li><a href="#total-error-count">Total Error Count</a></li>
+</ul>
+</li>
 <li><a href="#endpoint-configs">Endpoint Configs</a></li>
 </ul>
 <h2 id="example"><a class="header" href="#example">Example</a></h2>
@@ -349,6 +354,48 @@ mutual TLS (mTLS). It can be combined with any authentication method or used alo
     certKey: tls.crt # optional; defaults to &quot;tls.crt&quot;
     privateKeyKey: tls.key # optional; defaults to &quot;tls.key&quot;
 </code></pre>
+<h2 id="webhook-error-metrics"><a class="header" href="#webhook-error-metrics">Webhook Error Metrics</a></h2>
+<p>Metacontroller has two counters for webhook requests. In the first name,
+<code>&lt;hook&gt;</code> is the hook type, for example <code>sync</code>.</p>
+<table><thead><tr><th>Metric</th><th>What it counts</th></tr></thead><tbody>
+<tr><td><code>metacontroller_&lt;hook&gt;_requests_total</code></td><td>HTTP requests that received a response. The <code>code</code> label has the status code.</td></tr>
+<tr><td><code>metacontroller_webhook_request_errors_total</code></td><td>HTTP requests that ended without a response. The <code>hook</code> label has the hook type. The <code>reason</code> label has the cause.</td></tr>
+</tbody></table>
+<p>The <code>reason</code> label has one of these values:</p>
+<table><thead><tr><th>Value</th><th>Cause</th></tr></thead><tbody>
+<tr><td><code>dns</code></td><td>The host name did not resolve. An example is a wrong domain in the webhook URL.</td></tr>
+<tr><td><code>tls</code></td><td>The TLS handshake or the certificate check failed.</td></tr>
+<tr><td><code>timeout</code></td><td>The request did not complete in the webhook timeout.</td></tr>
+<tr><td><code>connection</code></td><td>The connection failed. An example is a refused connection.</td></tr>
+<tr><td><code>canceled</code></td><td>Metacontroller canceled the request. This can occur during shutdown.</td></tr>
+<tr><td><code>other</code></td><td>Any other error.</td></tr>
+</tbody></table>
+<p>Each <code>reason</code> starts at <code>0</code>. If Prometheus reads this <code>0</code> before the first
+error, <code>rate</code> also shows the first error.</p>
+<p>The two counters count HTTP requests, not webhook calls. A redirect adds one
+more request to a webhook call. Each request increments only one of the two
+counters. To calculate the error ratio of requests, divide the errors by the
+sum of the two counters.</p>
+<p>If Metacontroller cannot parse the webhook URL, it does not send a request.
+An example is a space in the host name. The two counters do not count this
+error. The <code>metacontroller_log_errors_total</code> counter counts it.</p>
+<p>Use this query to find webhooks that you cannot reach:</p>
+<pre><code class="language-promql">sum by (controller_name, controller_type, hook, url, reason) (
+  rate(metacontroller_webhook_request_errors_total{reason!=&quot;canceled&quot;}[10m])
+) &gt; 0
+</code></pre>
+<h3 id="total-error-count"><a class="header" href="#total-error-count">Total Error Count</a></h3>
+<p>The <code>metacontroller_log_errors_total</code> counter counts all error log entries of
+Metacontroller. It includes errors that are not webhook errors. Use it for one
+general error graph or alert:</p>
+<pre><code class="language-promql">sum(rate(metacontroller_log_errors_total[10m]))
+</code></pre>
+<p>The counter has no controller label. To find the cause, read the logs or use
+the webhook metrics above.</p>
+<p>The counter counts only the entries that Metacontroller writes to the log. In
+production mode, the logger samples repeated entries. If one message occurs
+more than 100 times in one second, the logger writes only some of them. Thus
+the counter can show fewer errors than occurred.</p>
 <h2 id="endpoint-configs"><a class="header" href="#endpoint-configs">Endpoint Configs</a></h2>
 <p>The <code>endpointConfigs</code> field on a <code>CompositeController</code> or <code>DecoratorController</code> lets you define
 per-host connection settings (CA bundle, client TLS, and authentication) that apply to all
