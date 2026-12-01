@@ -33,7 +33,8 @@ Technical English. See WRITING STYLE in [AGENTS.md](../AGENTS.md).
 |------|---------|------|
 | `static.yaml` | pull request | golangci-lint, jactionlint, image build, trivy, dockle, mdbook build, nancy |
 | `test_release.yaml` | pull request, push to `master` | image build (dev, debug), `make unit-test`, `make integration-test`, e2e on kind (matrix), helm `ct lint-and-install`, release |
-| `master-static.yaml` | push to `master` | image build, trivy, dockle |
+| `master-static.yaml` | push to `master` | image build, trivy (shows a warning, does not fail because of a finding), dockle |
+| `image-scan.yaml` | each day, manual | trivy scan of `latest` and `latest-distroless`, opens an issue if there are vulnerabilities |
 | `helm_release.yaml` | tag `v*.*.*` | package the chart, push to `oci://ghcr.io/metacontroller` |
 | `documentation.yaml` | push to `master` | mdbook build, publish to `gh-pages`, Docker Hub readme |
 

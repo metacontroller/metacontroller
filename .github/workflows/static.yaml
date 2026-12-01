@@ -1,6 +1,9 @@
 ---
 name: Static Checks
 on: [pull_request]
+env:
+  # renovate: datasource=github-releases depName=aquasecurity/trivy
+  TRIVY_VERSION: v0.77.0
 jobs:
   golangci-lint:
     runs-on: ubuntu-26.04
@@ -64,6 +67,7 @@ jobs:
       - name: Trivy scan
         uses: aquasecurity/trivy-action@v0.36.0
         with:
+          version: ${{ env.TRIVY_VERSION }}
           image-ref: "localhost/metacontroller:dev"
           format: "table"
           exit-code: "1"
