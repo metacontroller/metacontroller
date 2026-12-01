@@ -1,3 +1,10 @@
+## [4.18.1](https://github.com/metacontroller/metacontroller/compare/v4.18.0...v4.18.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **docker,security:** install OpenSSL libraries with the fix for CVE-2026-124709 ([#1335](https://github.com/metacontroller/metacontroller/issues/1335)) ([2ca8d40](https://github.com/metacontroller/metacontroller/commit/2ca8d40e49beed96c70b4227bf74c72288ce2c5e)) — @grzesuav
+
 # [4.18.0](https://github.com/metacontroller/metacontroller/compare/v4.17.12...v4.18.0) (2026-12-01)
 
 
