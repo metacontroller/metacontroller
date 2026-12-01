@@ -11,3 +11,7 @@ push_commands = ["/agentic_review"]
 [review_agent]
 # Use the instructions in REVIEW.md. This is the default for Qodo SaaS.
 enable_review_md = true
+# Review the full pull request after each push, not only the new changes.
+enable_incremental_review = false
+# Do not narrow the review when a push contains fixes for findings.
+enable_fix_loop_optimization = false
