@@ -1,3 +1,10 @@
+# [4.18.0](https://github.com/metacontroller/metacontroller/compare/v4.17.12...v4.18.0) (2026-12-01)
+
+
+### Features
+
+* **metrics:** [#587](https://github.com/metacontroller/metacontroller/issues/587) - count webhook transport errors and all log errors ([#1326](https://github.com/metacontroller/metacontroller/issues/1326)) ([08c2f7f](https://github.com/metacontroller/metacontroller/commit/08c2f7f6fa6fe65f3442e36aa9e7b3dd30739e7b)) — @grzesuav
+
 ## [4.17.12](https://github.com/metacontroller/metacontroller/compare/v4.17.11...v4.17.12) (2026-11-26)
 
 
