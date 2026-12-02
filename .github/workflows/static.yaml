@@ -57,6 +57,8 @@ jobs:
     runs-on: ubuntu-26.04
     needs: [docker-image-for-linting]
     steps:
+      - name: checkout
+        uses: actions/checkout@v7
       - name: Download metacontroller images
         uses: actions/download-artifact@v8
         with:
@@ -66,6 +68,9 @@ jobs:
           docker load --input metacontroller-lint.tar
       - name: Trivy scan
         uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          # The VEX file lists vulnerabilities that do not affect the image.
+          TRIVY_VEX: .vex/metacontroller.openvex.json
         with:
           version: ${{ env.TRIVY_VERSION }}
           image-ref: "localhost/metacontroller:dev"
