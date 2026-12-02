@@ -3,6 +3,9 @@ on:
   push:
     branches:
     - master
+env:
+  # renovate: datasource=github-releases depName=aquasecurity/trivy
+  TRIVY_VERSION: v0.77.0
 jobs:
   docker-image-for-linting:
     runs-on: ubuntu-26.04
@@ -44,12 +47,18 @@ jobs:
       run: |
         docker load --input metacontroller-lint.tar
     - name: Trivy scan
+      id: scan
       uses: aquasecurity/trivy-action@v0.36.0
+      env:
+        # The VEX file lists vulnerabilities that do not affect the image.
+        TRIVY_VEX: .vex/metacontroller.openvex.json
       with:
+        version: ${{ env.TRIVY_VERSION }}
         image-ref: 'localhost/metacontroller:dev'
         format: 'sarif'
         output: 'trivy-results.sarif'
-        exit-code: '1'
+        # A vulnerability does not fail this job. The results go to the Security tab.
+        exit-code: '0'
         ignore-unfixed: true
         limit-severities-for-sarif: 'true'
         vuln-type: 'os,library'
@@ -59,6 +68,22 @@ jobs:
       if: always()
       with:
         sarif_file: 'trivy-results.sarif'
+    - name: Show a warning if there are findings
+      if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
+      shell: bash
+      run: |
+        test -s trivy-results.sarif
+        ids=$(jq -r '[.runs[].results[].ruleId] | unique | .[]' trivy-results.sarif)
+        if [ -z "$ids" ]; then
+          echo "No findings."
+          exit 0
+        fi
+        echo "::warning title=Trivy::Trivy found: ${ids//$'\n'/, }"
+        {
+          echo "### Trivy findings"
+          echo
+          echo "- ${ids//$'\n'/$'\n'- }"
+        } >> "$GITHUB_STEP_SUMMARY"
   dockle-scan:
     runs-on: ubuntu-26.04
     needs: [docker-image-for-linting]

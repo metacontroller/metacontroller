@@ -1,0 +1,22 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://github.com/metacontroller/metacontroller/blob/master/.vex/metacontroller.openvex.json",
+  "author": "Metacontroller maintainers",
+  "timestamp": "2026-12-02T22:30:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": {
+        "name": "CVE-2026-140044"
+      },
+      "products": [
+        { "@id": "pkg:apk/alpine/busybox" },
+        { "@id": "pkg:apk/alpine/busybox-binsh" },
+        { "@id": "pkg:apk/alpine/ssl_client" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_present",
+      "impact_statement": "The vulnerability is in the OpenRC service of busybox-extras-openrc. This service starts BusyBox httpd as root with / as the document root. The metacontroller image does not contain busybox-extras, busybox-extras-openrc or OpenRC. The image runs only /usr/bin/metacontroller as the nonroot user. Trivy shows busybox, busybox-binsh and ssl_client because Alpine fixed the CVE in the busybox source package. Remove this statement when the alpine base image contains busybox 1.37.0-r32 or later."
+    }
+  ]
+}

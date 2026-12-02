@@ -1,0 +1,81 @@
+---
+name: Scan released images
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+env:
+  # renovate: datasource=github-releases depName=aquasecurity/trivy
+  TRIVY_VERSION: v0.77.0
+concurrency:
+  group: ${{ github.workflow }}
+jobs:
+  trivy-scan:
+    if: github.repository_owner == 'metacontroller'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      issues: write
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ["latest", "latest-distroless"]
+    steps:
+      - name: checkout
+        uses: actions/checkout@v7
+      - name: Trivy scan
+        id: scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        env:
+          # The VEX file lists vulnerabilities that do not affect the image.
+          TRIVY_VEX: .vex/metacontroller.openvex.json
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: "ghcr.io/metacontroller/metacontroller:${{ matrix.tag }}"
+          format: "sarif"
+          output: "trivy-results.sarif"
+          exit-code: "0"
+          ignore-unfixed: true
+          limit-severities-for-sarif: "true"
+          scanners: "vuln"
+          vuln-type: "os,library"
+          severity: "CRITICAL,HIGH"
+      - name: Upload Trivy scan results to GitHub Security tab
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: "trivy-results.sarif"
+          category: "released-image-${{ matrix.tag }}"
+      - name: Open an issue if there are vulnerabilities
+        # Run this step also when the upload fails.
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
+        # This shell sets pipefail. If gh fails, the step stops.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ matrix.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          test -s trivy-results.sarif
+          ids=$(jq -r '[.runs[].results[].ruleId] | unique | map("- " + .) | .[]' trivy-results.sarif)
+          if [ -z "$ids" ]; then
+            echo "No vulnerabilities."
+            exit 0
+          fi
+          title="Vulnerabilities in the released image: $TAG"
+          # Find the issue by its title on the server. A list limit cannot hide it.
+          open=$(gh issue list --state open --author "github-actions[bot]" \
+            --search "\"$title\" in:title" --json title |
+            jq --arg title "$title" '[.[] | select(.title == $title)] | length')
+          if [ "$open" -gt 0 ]; then
+            echo "An open issue exists."
+            exit 0
+          fi
+          gh issue create --title "$title" --body "Trivy found vulnerabilities that have a fix:
+
+          $ids
+
+          This list is from the first scan. The Security tab has the current list.
+
+          Scan: $RUN_URL"
