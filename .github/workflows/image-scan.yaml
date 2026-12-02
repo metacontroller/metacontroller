@@ -61,7 +61,9 @@ jobs:
             exit 0
           fi
           title="Vulnerabilities in the released image: $TAG"
-          open=$(gh issue list --state open --author "github-actions[bot]" --limit 200 --json title |
+          # Find the issue by its title on the server. A list limit cannot hide it.
+          open=$(gh issue list --state open --author "github-actions[bot]" \
+            --search "\"$title\" in:title" --json title |
             jq --arg title "$title" '[.[] | select(.title == $title)] | length')
           if [ "$open" -gt 0 ]; then
             echo "An open issue exists."
