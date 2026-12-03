@@ -197,6 +197,11 @@ func (in *CompositeControllerChildResourceRule) DeepCopyInto(out *CompositeContr
 		*out = new(CompositeControllerChildUpdateStrategy)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.IgnoreStatusChanges != nil {
+		in, out := &in.IgnoreStatusChanges, &out.IgnoreStatusChanges
+		*out = new(bool)
+		**out = **in
+	}
 	return
 }
 
@@ -539,6 +544,11 @@ func (in *DecoratorControllerAttachmentRule) DeepCopyInto(out *DecoratorControll
 	if in.UpdateStrategy != nil {
 		in, out := &in.UpdateStrategy, &out.UpdateStrategy
 		*out = new(DecoratorControllerAttachmentUpdateStrategy)
+		**out = **in
+	}
+	if in.IgnoreStatusChanges != nil {
+		in, out := &in.IgnoreStatusChanges, &out.IgnoreStatusChanges
+		*out = new(bool)
 		**out = **in
 	}
 	return

@@ -291,13 +291,13 @@ func (c *decoratorController) Start() {
 			}
 		}
 	})
-	c.childInformers.ForEach(func(_ schema.GroupVersionResource, informer *dynamicinformer.ResourceInformer) {
+	c.childInformers.ForEach(func(gvr schema.GroupVersionResource, informer *dynamicinformer.ResourceInformer) {
 		// Skip the children that the informer replays to a new handler. The
 		// parent handlers above add each parent to the queue, and each sync
 		// reads the children from the cache.
 		_, err := informer.Informer().AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
 			AddFunc:    dynamicinformer.SkipInitialList(c.onChildAdd),
-			UpdateFunc: c.onChildUpdate,
+			UpdateFunc: common.NewChildUpdateHandler(c.ignoresStatusChanges(gvr), c.onChildAdd, c.logger),
 			DeleteFunc: c.onChildDelete,
 		})
 		if err != nil {
@@ -526,21 +526,6 @@ func (c *decoratorController) onChildAdd(obj interface{}) {
 	}
 	c.logger.V(4).Info("Child created or updated", "controller", c.dc, "parent", parent, "child", child)
 	c.enqueueParentObject(parent)
-}
-
-func (c *decoratorController) onChildUpdate(old, cur interface{}) {
-	oldChild := old.(*unstructured.Unstructured)
-	curChild := cur.(*unstructured.Unstructured)
-
-	// Don't sync if it's a no-op update (probably a relist/resync).
-	// We don't care about resyncs for children; we rely on the parent resync.
-	if oldChild.GetResourceVersion() == curChild.GetResourceVersion() {
-		return
-	}
-
-	// Other than that, we treat updates the same as creates.
-	// Level-triggered controllers shouldn't care what the old state was.
-	c.onChildAdd(cur)
 }
 
 func (c *decoratorController) onChildDelete(obj interface{}) {

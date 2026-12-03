@@ -430,7 +430,7 @@ func (rm *Manager) onRelatedUpdate(old, cur interface{}) {
 	oldRelated := old.(*unstructured.Unstructured)
 	curRelated := cur.(*unstructured.Unstructured)
 
-	// We don't care about no-op updates. See onChildUpdate for the reason.
+	// We don't care about no-op updates. See common.NewChildUpdateHandler for the reason.
 	if oldRelated.GetResourceVersion() == curRelated.GetResourceVersion() {
 		return
 	}
