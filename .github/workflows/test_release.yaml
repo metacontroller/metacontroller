@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - master
+      - main
   pull_request:
     types:
       - opened
@@ -213,7 +214,7 @@ jobs:
           --target-branch ${{ github.event.repository.default_branch }}
 
   release:
-    if: (github.ref == 'refs/heads/master') && (github.repository_owner == 'metacontroller')
+    if: (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main') && (github.repository_owner == 'metacontroller')
     name: Release - Create tag
     env:
       DOCKER_CLI_EXPERIMENTAL: "enabled"
