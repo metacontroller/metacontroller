@@ -220,22 +220,25 @@ calls to remote services like user-provided webhooks and the Kubernetes API serv
 Since Metacontroller's job is ultimately to manipulate Kubernetes API objects in
 response to other Kubernetes API objects, most of the important features or
 behaviors of Metacontroller can and should be tested at this level.</p>
-<p>In the integration test environment, we start a standalone <code>kube-apiserver</code> to
-serve the REST APIs, and an <code>etcd</code> instance to back it.
+<p>In the integration test environment, we use
+<a href="https://book.kubebuilder.io/reference/envtest">envtest</a> from controller-runtime.
+Envtest starts a standalone <code>kube-apiserver</code> to serve the REST APIs, and an
+<code>etcd</code> instance to back it.
 We do <em>not</em> run any kubelets (Nodes), nor any controllers other than
 Metacontroller.
 This makes it easy for tests to control exactly what API objects Metacontroller
 sees without interference from the normal controller for each API,
 and also greatly reduces the requirements to run tests.</p>
-<p>Other than the Metacontroller codebase, all you need to run integration tests
-is to download a few binaries from a Kubernetes release.
-You can run the following script from the <code>test/integration</code> directory in to
-order to fetch the versions of these binaries currently used in continuous
-integration, and place them in <code>./hack/bin</code>:</p>
-<pre><code class="language-sh">hack/get-kube-binaries.sh
+<p>Other than the Metacontroller codebase, the integration tests need the
+<code>etcd</code> and <code>kube-apiserver</code> binaries.
+The <code>setup-envtest</code> tool downloads them.
+Run <code>mise install</code> to install <code>setup-envtest</code> at the version in <code>.mise.toml</code>.
+Then run this command from the repository root.
+It downloads the binaries to <code>test/integration/hack/bin</code>:</p>
+<pre><code class="language-sh">make test-setup
 </code></pre>
-<p>You can then run the integration tests with this command, which will
-automatically set the PATH to include <code>./hack/bin</code>:</p>
+<p>Run the integration tests with this command.
+It sets the <code>KUBEBUILDER_ASSETS</code> environment variable to the binary directory:</p>
 <pre><code class="language-sh">make integration-test
 </code></pre>
 <p>Unlike unit tests, integration tests do not live alongside the code they test,
