@@ -3,6 +3,7 @@ on:
   push:
     branches:
     - master
+    - main
 env:
   # renovate: datasource=github-releases depName=aquasecurity/trivy
   TRIVY_VERSION: v0.77.0
