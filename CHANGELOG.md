@@ -1,3 +1,10 @@
+# [4.19.0](https://github.com/metacontroller/metacontroller/compare/v4.18.2...v4.19.0) (2026-12-04)
+
+
+### Features
+
+* **controller:** [#1327](https://github.com/metacontroller/metacontroller/issues/1327) - add ignoreStatusChanges to child resources ([#1341](https://github.com/metacontroller/metacontroller/issues/1341)) ([d25d821](https://github.com/metacontroller/metacontroller/commit/d25d821b159833da5448c5c046ecbf0c3722b3a3)) — @grzesuav
+
 ## [4.18.2](https://github.com/metacontroller/metacontroller/compare/v4.18.1...v4.18.2) (2026-12-04)
 
 
