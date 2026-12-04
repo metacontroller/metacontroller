@@ -23,7 +23,7 @@ With Metacontroller, you can write and deploy new [level-triggered](https://hack
 API logic in minutes.
 
 The code for your custom controller could be as simple as this example in [Jsonnet](http://jsonnet.org/)
-that [adds a label to Pods](https://www.github.com/metacontroller/metacontroller/tree/master/examples/service-per-pod):
+that [adds a label to Pods](https://www.github.com/metacontroller/metacontroller/tree/main/examples/service-per-pod):
 
 ```jsonnet
 // This example is written in Jsonnet (a JSON templating language),
@@ -44,7 +44,7 @@ you can use any programming language, often without any dependencies beyond the 
 The code above is not a snippet; it's the entire script.
 
 You can quickly deploy your code through any [FaaS](https://en.wikipedia.org/wiki/Function_as_a_service)
-platform that offers HTTP(S) endpoints, or just [load your script into a ConfigMap](https://www.github.com/metacontroller/metacontroller/tree/master/examples/service-per-pod#deploy-the-decoratorcontrollers)
+platform that offers HTTP(S) endpoints, or just [load your script into a ConfigMap](https://www.github.com/metacontroller/metacontroller/tree/main/examples/service-per-pod#deploy-the-decoratorcontrollers)
 and launch a simple HTTP server to run it:
 
 ```sh
@@ -89,17 +89,17 @@ In addition to making ad hoc automation simple, Metacontroller also makes it
 easier to build and compose general-purpose abstractions.
 
 For example, many built-in workload APIs like [StatefulSet](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/)
-are almost trivial to [reimplement as Metacontroller hooks](https://www.github.com/metacontroller/metacontroller/tree/master/examples/catset),
+are almost trivial to [reimplement as Metacontroller hooks](https://www.github.com/metacontroller/metacontroller/tree/main/examples/catset),
 meaning you can easily fork and customize such APIs.
 Feature requests that used to take months to implement in the core Kubernetes
 repository can be hacked together in an afternoon by anyone who wants them.
 
 You can also compose existing APIs into higher-level abstractions,
-such as how [BlueGreenDeployment](https://www.github.com/metacontroller/metacontroller/tree/master/examples/bluegreen)
+such as how [BlueGreenDeployment](https://www.github.com/metacontroller/metacontroller/tree/main/examples/bluegreen)
 builds on top of the [ReplicaSet](https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/)
 and [Service](https://kubernetes.io/docs/concepts/services-networking/service/) APIs.
 
-Users can even invent new general-purpose APIs like [IndexedJob](https://www.github.com/metacontroller/metacontroller/tree/master/examples/indexedjob),
+Users can even invent new general-purpose APIs like [IndexedJob](https://www.github.com/metacontroller/metacontroller/tree/main/examples/indexedjob),
 which is a Job-like API that provides unique Pod identities like StatefulSet.
 
 ## Complex Orchestration
@@ -109,7 +109,7 @@ extension APIs that are themselves implemented with Metacontroller.
 This pattern can be used to compose complex orchestration out of
 simple building blocks that each do one thing well.
 
-For example, the [Vitess Operator](https://www.github.com/metacontroller/metacontroller/tree/master/examples/vitess)
+For example, the [Vitess Operator](https://www.github.com/metacontroller/metacontroller/tree/main/examples/vitess)
 is implemented entirely as Jsonnet webhooks with Metacontroller.
 The end result is much more complex than ad hoc automation or even
 general-purpose workload abstractions, but the key is that this complexity

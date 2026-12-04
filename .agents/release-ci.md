@@ -6,7 +6,7 @@ Format: `<type>(<scope>): [#issue_number] - <subject>`
 The issue number is optional. `.github/semantic.yml` checks PR titles and
 commits. Types are from the angular convention.
 
-| Type | Release on merge to `master` |
+| Type | Release on merge to `main` |
 |------|------------------------------|
 | `feat` | minor |
 | `fix`, `perf` | patch |
@@ -32,11 +32,11 @@ Technical English. See WRITING STYLE in [AGENTS.md](../AGENTS.md).
 | File | Trigger | Jobs |
 |------|---------|------|
 | `static.yaml` | pull request | golangci-lint, jactionlint, image build, trivy, dockle, mdbook build, nancy |
-| `test_release.yaml` | pull request, push to `master` | image build (dev, debug), `make unit-test`, `make integration-test`, e2e on kind (matrix), helm `ct lint-and-install`, release |
-| `master-static.yaml` | push to `master` | image build, trivy (shows a warning, does not fail because of a finding), dockle |
+| `test_release.yaml` | pull request, push to `main` | image build (dev, debug), `make unit-test`, `make integration-test`, e2e on kind (matrix), helm `ct lint-and-install`, release |
+| `main-static.yaml` | push to `main` | image build, trivy (shows a warning, does not fail because of a finding), dockle |
 | `image-scan.yaml` | each day, manual | trivy scan of `latest` and `latest-distroless`, opens an issue if there are vulnerabilities |
 | `helm_release.yaml` | tag `v*.*.*` | package the chart, push to `oci://ghcr.io/metacontroller` |
-| `documentation.yaml` | push to `master` | mdbook build, publish to `gh-pages`, Docker Hub readme |
+| `documentation.yaml` | push to `main` | mdbook build, publish to `gh-pages`, Docker Hub readme |
 
 All trivy scans read `.vex/metacontroller.openvex.json` through `TRIVY_VEX`.
 This OpenVEX file lists vulnerabilities that do not affect the image. Trivy
@@ -57,7 +57,7 @@ make image              # the image that trivy and dockle scan
 ```
 
 ## RELEASE FLOW
-1. A merge to `master` runs `test_release.yaml`.
+1. A merge to `main` runs `test_release.yaml`.
 2. After tests pass, `npx semantic-release` reads the commits (`release.config.js`).
 3. It writes `CHANGELOG.md`, the image tag in `manifests/production/metacontroller.yaml`,
    and `version`/`appVersion` in `deploy/helm/metacontroller/Chart.yaml`.

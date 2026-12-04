@@ -4,7 +4,7 @@ This page lists some examples of what you can make with Metacontroller.
 
 If you'd like to add a link to another example that demonstrates a new
 language or technique, please send a pull request against
-[this document](https://www.github.com/metacontroller/metacontroller/tree/master/docs/src/examples.md).
+[this document](https://www.github.com/metacontroller/metacontroller/tree/main/docs/src/examples.md).
 
 [[_TOC_]]
 
@@ -19,7 +19,7 @@ controllers that fit this pattern.
 
 ### CatSet (JavaScript)
 
-[CatSet](https://www.github.com/metacontroller/metacontroller/tree/master/examples/catset) is a rewrite of
+[CatSet](https://www.github.com/metacontroller/metacontroller/tree/main/examples/catset) is a rewrite of
 [StatefulSet](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/),
 including rolling updates, as a CompositeController.
 It shows that existing workload controllers already use a pattern that could
@@ -28,7 +28,7 @@ parent spec.
 
 ### BlueGreenDeployment (JavaScript)
 
-[BlueGreenDeployment](https://www.github.com/metacontroller/metacontroller/tree/master/examples/bluegreen)
+[BlueGreenDeployment](https://www.github.com/metacontroller/metacontroller/tree/main/examples/bluegreen)
 is an alternative to [Deployment](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/)
 that implements a [Blue-Green](https://martinfowler.com/bliki/BlueGreenDeployment.html)
 rollout strategy.
@@ -37,7 +37,7 @@ of built-in APIs like ReplicaSet.
 
 ### IndexedJob (Python)
 
-[IndexedJob](https://www.github.com/metacontroller/metacontroller/tree/master/examples/indexedjob)
+[IndexedJob](https://www.github.com/metacontroller/metacontroller/tree/main/examples/indexedjob)
 is an alternative to [Job](https://kubernetes.io/docs/concepts/workloads/controllers/jobs-run-to-completion/)
 that gives each Pod a unique index, like StatefulSet.
 It shows how to write a CompositeController in Python, and also demonstrates
@@ -58,7 +58,7 @@ when the main object is deleted.
 
 ### Service Per Pod (Jsonnet)
 
-[Service Per Pod](https://www.github.com/metacontroller/metacontroller/tree/master/examples/service-per-pod)
+[Service Per Pod](https://www.github.com/metacontroller/metacontroller/tree/main/examples/service-per-pod)
 is an example DecoratorController that creates an individual Service for
 every Pod in a StatefulSet (e.g. to give them static IPs), effectively adding
 new behavior to StatefulSet without having to reimplement it.
@@ -68,17 +68,17 @@ new behavior to StatefulSet without having to reimplement it.
 
 ### ConfigMapPropagation
 
-[ConfigMapPropagation](https://www.github.com/metacontroller/metacontroller/tree/master/examples/configmappropagation) is
+[ConfigMapPropagation](https://www.github.com/metacontroller/metacontroller/tree/main/examples/configmappropagation) is
 a simple mechanism to propagate given `ConfigMap` to other namespaces, specified in given objects. Source `ConfigMap` is also specified.
 This is also an example how `Status` subresource should be handled.
 
 
 ### Global Config Map
 
-[Global Config Map](https://www.github.com/metacontroller/metacontroller/tree/master/examples/globalconfigmap) is similar to `ConfigMapPropagation`. but populates `ConfigMap` to all namespaces.
+[Global Config Map](https://www.github.com/metacontroller/metacontroller/tree/main/examples/globalconfigmap) is similar to `ConfigMapPropagation`. but populates `ConfigMap` to all namespaces.
 
 ### Secret propagation
 
-[Secret propagation](https://www.github.com/metacontroller/metacontroller/tree/master/examples/secretpropagation) is modyfication of `ConfigMapPropagation` concept, 
+[Secret propagation](https://www.github.com/metacontroller/metacontroller/tree/main/examples/secretpropagation) is modyfication of `ConfigMapPropagation` concept, 
 using label selector on `Namespace` object to choose where to
 propagate `Secret`.

@@ -1,8 +1,7 @@
-name: Static checks on master
+name: Static checks on main
 on:
   push:
     branches:
-    - master
     - main
 env:
   # renovate: datasource=github-releases depName=aquasecurity/trivy

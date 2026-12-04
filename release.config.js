@@ -48,10 +48,7 @@ async function getAngularTransform() {
 }
 
 module.exports = {
-  // Only one of the two branches exists at a time. semantic-release ignores
-  // a branch that does not exist on the remote. Remove "master" after the
-  // rename of the default branch to "main".
-  "branches": ["master", "main"],
+  "branches": ["main"],
   "plugins": [
     '@semantic-release/commit-analyzer',
     [
