@@ -154,8 +154,11 @@ Rules:
 - Do not use the same namespace name twice in one suite package. There is no
   namespace controller. A deleted namespace stays in the `Terminating` phase.
   If you create a namespace with the same name again, the operation fails.
-- Envtest sets the client limits to QPS 1000 and Burst 2000 on its
-  `rest.Config`. The tests do not find problems with client-side throttling.
+- Envtest sets high client limits (QPS and Burst) on its `rest.Config`. The
+  framework sets the limits of the metacontroller server to the defaults of
+  the `--client-go-qps` and `--client-go-burst` flags. The helper clients of
+  the tests keep the high limits. If you change these flag defaults, change
+  the values in `framework/main.go` too.
 - `-parallel 1` is intentional. Do not add `t.Parallel()` to integration tests.
 - `test/integration/hack/bin/` keeps the binaries of old envtest versions.
   You can delete the directory. `make test-setup` downloads the binaries again.

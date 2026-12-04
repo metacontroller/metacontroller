@@ -161,6 +161,12 @@ func testMain(tests func() int, configuration options.Configuration) error {
 	}
 	configuration.MetricsEndpoint = ":" + strconv.Itoa(port)
 	configuration.RestConfig = ApiserverConfig()
+	// Envtest sets high client limits (QPS 1000, Burst 2000) on its config.
+	// Use the production defaults of the --client-go-qps and --client-go-burst
+	// flags. Then the server under test has the same client limits as in a cluster.
+	// The helper clients of the tests keep the high limits.
+	configuration.RestConfig.QPS = 5
+	configuration.RestConfig.Burst = 10
 
 	// testMain cancels this context to stop the manager before envtest stops.
 	ctx, cancel := context.WithCancel(signals.SetupSignalHandler())
