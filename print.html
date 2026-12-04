@@ -2001,6 +2001,7 @@ See the <a href="api/../guide/create.html">Create a Controller</a> guide for a s
 </li>
 <li><a href="api/compositecontroller.html#child-resources">Child Resources</a>
 <ul>
+<li><a href="api/compositecontroller.html#ignore-child-status-changes">Ignore Child Status Changes</a></li>
 <li><a href="api/compositecontroller.html#child-update-strategy">Child Update Strategy</a></li>
 <li><a href="api/compositecontroller.html#child-update-methods">Child Update Methods</a></li>
 <li><a href="api/compositecontroller.html#child-update-status-checks">Child Update Status Checks</a></li>
@@ -2127,7 +2128,48 @@ that your controller creates on behalf of each parent.</p>
 <tr><td><code>apiVersion</code></td><td>The API <code>group/version</code> of the child resource, or just <code>version</code> for core APIs. (e.g. <code>v1</code>, <code>apps/v1</code>, <code>batch/v1</code>)</td></tr>
 <tr><td><code>resource</code></td><td>The canonical, lowercase, plural name of the child resource. (e.g. <code>deployments</code>, <code>replicasets</code>, <code>statefulsets</code>)</td></tr>
 <tr><td><a href="api/compositecontroller.html#child-update-strategy"><code>updateStrategy</code></a></td><td>An optional field that specifies how to update children when they already exist but don't match your desired state. <strong>If no update strategy is specified, children of that type will never be updated if they already exist.</strong></td></tr>
+<tr><td><a href="api/compositecontroller.html#ignore-child-status-changes"><code>ignoreStatusChanges</code></a></td><td>An optional field. If it is <code>true</code>, a change of only the <code>status</code> of a child of this type does not start a sync. This field is not the same as <code>ignoreStatusChanges</code> of the parent resource.</td></tr>
 </tbody></table>
+<h3 id="ignore-child-status-changes"><a class="header" href="#ignore-child-status-changes">Ignore Child Status Changes</a></h3>
+<p>Each update of a child object starts a sync of its parent. This also
+occurs when only the <code>status</code> of the child changes. Some controllers write the
+<code>status</code> often. For example, the HorizontalPodAutoscaler controller
+writes the <code>status</code> of each HPA when its metrics change.</p>
+<p>Set <code>ignoreStatusChanges: true</code> in a rule to stop these syncs. Then a sync
+does not start when the old and the new child object are different only in
+these fields:</p>
+<ul>
+<li><code>status</code></li>
+<li><code>metadata.resourceVersion</code></li>
+<li><code>metadata.managedFields</code></li>
+</ul>
+<p>All other changes start a sync, for example a change of <code>spec</code>, <code>data</code>,
+labels, annotations, finalizers, or owner references. Create and delete
+events always start a sync.</p>
+<p>Do not set this field if your <code>sync</code> hook reads the <code>status</code> of these
+children. For example, a hook that copies <code>readyReplicas</code> of a Deployment to the
+parent <code>status</code> needs the status changes. If you set the field, the hook sees a
+new child <code>status</code> only at the next sync or resync. Thus, a parent <code>status</code>
+that the hook makes from the child <code>status</code> can be old until then.</p>
+<p>You cannot use this field with the <code>RollingInPlace</code> update method. You also
+cannot use it with a rolling update that has <a href="api/compositecontroller.html#child-update-status-checks">status checks</a>.
+These updates read the child <code>status</code> to continue. The API server rejects
+such a rule.</p>
+<p>In some cases, the field has no effect. This is safe. Examples:</p>
+<ul>
+<li>A kind has no <code>status</code>, for example <code>ConfigMap</code>, <code>Secret</code>, or
+<code>ServiceAccount</code>. Each change of these objects starts a sync.</li>
+<li>A kind writes status data outside <code>status</code>. For example, the <code>autoscaling/v1</code>
+HPA writes conditions and metrics into annotations. Use <code>autoscaling/v2</code>.
+Other examples are <code>Endpoints</code>, <code>EndpointSlice</code>, and <code>Lease</code>.</li>
+<li>A custom resource has no status subresource. Then a change of <code>status</code> also
+increments <code>metadata.generation</code>.</li>
+</ul>
+<p>Status changes of <a href="api/./customize.html">related objects</a> still start a sync.</p>
+<p>Helm does not upgrade the CRDs in the <code>crds/</code> directory of a chart. If the
+cluster has old CompositeController or DecoratorController CRDs, the API
+server removes this field without a message. Then the field has no effect.
+Apply the new CRDs before you use this field.</p>
 <h3 id="child-update-strategy"><a class="header" href="#child-update-strategy">Child Update Strategy</a></h3>
 <p>Within each rule in the <code>childResources</code> list, the <code>updateStrategy</code> field
 has the following subfields:</p>
@@ -2706,6 +2748,7 @@ See the <a href="api/../guide/create.html">Create a Controller</a> guide for a s
 </li>
 <li><a href="api/decoratorcontroller.html#attachments">Attachments</a>
 <ul>
+<li><a href="api/decoratorcontroller.html#ignore-attachment-status-changes">Ignore Attachment Status Changes</a></li>
 <li><a href="api/decoratorcontroller.html#attachment-update-strategy">Attachment Update Strategy</a></li>
 <li><a href="api/decoratorcontroller.html#attachment-update-methods">Attachment Update Methods</a></li>
 </ul>
@@ -2822,7 +2865,45 @@ if the target object is deleted.</p>
 <tr><td><code>apiVersion</code></td><td>The API <code>group/version</code> of the attached resource, or just <code>version</code> for core APIs. (e.g. <code>v1</code>, <code>apps/v1</code>, <code>batch/v1</code>)</td></tr>
 <tr><td><code>resource</code></td><td>The canonical, lowercase, plural name of the attached resource. (e.g. <code>deployments</code>, <code>replicasets</code>, <code>statefulsets</code>)</td></tr>
 <tr><td><a href="api/decoratorcontroller.html#attachment-update-strategy"><code>updateStrategy</code></a></td><td>An optional field that specifies how to update attachments when they already exist but don't match your desired state. <strong>If no update strategy is specified, attachments of that type will never be updated if they already exist.</strong></td></tr>
+<tr><td><a href="api/decoratorcontroller.html#ignore-attachment-status-changes"><code>ignoreStatusChanges</code></a></td><td>An optional field. If it is <code>true</code>, a change of only the <code>status</code> of an attachment of this type does not start a sync. This field is not the same as <code>ignoreStatusChanges</code> of a resource in <code>resources</code>.</td></tr>
 </tbody></table>
+<h3 id="ignore-attachment-status-changes"><a class="header" href="#ignore-attachment-status-changes">Ignore Attachment Status Changes</a></h3>
+<p>Each update of an attachment object starts a sync of its target object. This also
+occurs when only the <code>status</code> of the attachment changes. Some controllers write the
+<code>status</code> often. For example, the HorizontalPodAutoscaler controller
+writes the <code>status</code> of each HPA when its metrics change.</p>
+<p>Set <code>ignoreStatusChanges: true</code> in a rule to stop these syncs. Then a sync
+does not start when the old and the new attachment object are different only in
+these fields:</p>
+<ul>
+<li><code>status</code></li>
+<li><code>metadata.resourceVersion</code></li>
+<li><code>metadata.managedFields</code></li>
+</ul>
+<p>All other changes start a sync, for example a change of <code>spec</code>, <code>data</code>,
+labels, annotations, finalizers, or owner references. Create and delete
+events always start a sync.</p>
+<p>Do not set this field if your <code>sync</code> hook reads the <code>status</code> of these
+attachments. For example, a hook that copies <code>readyReplicas</code> of a Deployment to the
+target object <code>status</code> needs the status changes. If you set the field, the hook
+sees a new attachment <code>status</code> only at the next sync or resync. Thus, a target
+object <code>status</code> that the hook makes from the attachment <code>status</code> can be old
+until then.</p>
+<p>In some cases, the field has no effect. This is safe. Examples:</p>
+<ul>
+<li>A kind has no <code>status</code>, for example <code>ConfigMap</code>, <code>Secret</code>, or
+<code>ServiceAccount</code>. Each change of these objects starts a sync.</li>
+<li>A kind writes status data outside <code>status</code>. For example, the <code>autoscaling/v1</code>
+HPA writes conditions and metrics into annotations. Use <code>autoscaling/v2</code>.
+Other examples are <code>Endpoints</code>, <code>EndpointSlice</code>, and <code>Lease</code>.</li>
+<li>A custom resource has no status subresource. Then a change of <code>status</code> also
+increments <code>metadata.generation</code>.</li>
+</ul>
+<p>Status changes of <a href="api/./customize.html">related objects</a> still start a sync.</p>
+<p>Helm does not upgrade the CRDs in the <code>crds/</code> directory of a chart. If the
+cluster has old CompositeController or DecoratorController CRDs, the API
+server removes this field without a message. Then the field has no effect.
+Apply the new CRDs before you use this field.</p>
 <h3 id="attachment-update-strategy"><a class="header" href="#attachment-update-strategy">Attachment Update Strategy</a></h3>
 <p>Within each rule in the <code>attachments</code> list, the <code>updateStrategy</code> field
 has the following subfields:</p>
