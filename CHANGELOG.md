@@ -1,3 +1,10 @@
+## [4.18.2](https://github.com/metacontroller/metacontroller/compare/v4.18.1...v4.18.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** update alpine docker tag to v3.25.0 ([#1340](https://github.com/metacontroller/metacontroller/issues/1340)) ([4f6f898](https://github.com/metacontroller/metacontroller/commit/4f6f898dac12eafeb688bb3488eef37d6d606147)) — @renovate-bot
+
 ## [4.18.1](https://github.com/metacontroller/metacontroller/compare/v4.18.0...v4.18.1) (2026-12-01)
 
 
