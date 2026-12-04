@@ -171,7 +171,7 @@ but sometimes you just want to tweak one little thing or add a bit of logic on t
 With Metacontroller, you can write and deploy new <a href="https://hackernoon.com/level-triggering-and-reconciliation-in-kubernetes-1f17fe30333d">level-triggered</a>
 API logic in minutes.</p>
 <p>The code for your custom controller could be as simple as this example in <a href="http://jsonnet.org/">Jsonnet</a>
-that <a href="https://www.github.com/metacontroller/metacontroller/tree/master/examples/service-per-pod">adds a label to Pods</a>:</p>
+that <a href="https://www.github.com/metacontroller/metacontroller/tree/main/examples/service-per-pod">adds a label to Pods</a>:</p>
 <pre><code class="language-jsonnet">// This example is written in Jsonnet (a JSON templating language),
 // but you can write hooks in any language.
 function(request) {
@@ -188,7 +188,7 @@ function(request) {
 you can use any programming language, often without any dependencies beyond the standard library.
 The code above is not a snippet; it's the entire script.</p>
 <p>You can quickly deploy your code through any <a href="https://en.wikipedia.org/wiki/Function_as_a_service">FaaS</a>
-platform that offers HTTP(S) endpoints, or just <a href="https://www.github.com/metacontroller/metacontroller/tree/master/examples/service-per-pod#deploy-the-decoratorcontrollers">load your script into a ConfigMap</a>
+platform that offers HTTP(S) endpoints, or just <a href="https://www.github.com/metacontroller/metacontroller/tree/main/examples/service-per-pod#deploy-the-decoratorcontrollers">load your script into a ConfigMap</a>
 and launch a simple HTTP server to run it:</p>
 <pre><code class="language-sh">kubectl create configmap service-per-pod-hooks -n metacontroller --from-file=hooks
 </code></pre>
@@ -223,22 +223,22 @@ store objects on your behalf.</p>
 <p>In addition to making ad hoc automation simple, Metacontroller also makes it
 easier to build and compose general-purpose abstractions.</p>
 <p>For example, many built-in workload APIs like <a href="https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/">StatefulSet</a>
-are almost trivial to <a href="https://www.github.com/metacontroller/metacontroller/tree/master/examples/catset">reimplement as Metacontroller hooks</a>,
+are almost trivial to <a href="https://www.github.com/metacontroller/metacontroller/tree/main/examples/catset">reimplement as Metacontroller hooks</a>,
 meaning you can easily fork and customize such APIs.
 Feature requests that used to take months to implement in the core Kubernetes
 repository can be hacked together in an afternoon by anyone who wants them.</p>
 <p>You can also compose existing APIs into higher-level abstractions,
-such as how <a href="https://www.github.com/metacontroller/metacontroller/tree/master/examples/bluegreen">BlueGreenDeployment</a>
+such as how <a href="https://www.github.com/metacontroller/metacontroller/tree/main/examples/bluegreen">BlueGreenDeployment</a>
 builds on top of the <a href="https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/">ReplicaSet</a>
 and <a href="https://kubernetes.io/docs/concepts/services-networking/service/">Service</a> APIs.</p>
-<p>Users can even invent new general-purpose APIs like <a href="https://www.github.com/metacontroller/metacontroller/tree/master/examples/indexedjob">IndexedJob</a>,
+<p>Users can even invent new general-purpose APIs like <a href="https://www.github.com/metacontroller/metacontroller/tree/main/examples/indexedjob">IndexedJob</a>,
 which is a Job-like API that provides unique Pod identities like StatefulSet.</p>
 <h2 id="complex-orchestration"><a class="header" href="#complex-orchestration">Complex Orchestration</a></h2>
 <p>Extension APIs implemented with Metacontroller can also build on top of other
 extension APIs that are themselves implemented with Metacontroller.
 This pattern can be used to compose complex orchestration out of
 simple building blocks that each do one thing well.</p>
-<p>For example, the <a href="https://www.github.com/metacontroller/metacontroller/tree/master/examples/vitess">Vitess Operator</a>
+<p>For example, the <a href="https://www.github.com/metacontroller/metacontroller/tree/main/examples/vitess">Vitess Operator</a>
 is implemented entirely as Jsonnet webhooks with Metacontroller.
 The end result is much more complex than ad hoc automation or even
 general-purpose workload abstractions, but the key is that this complexity
