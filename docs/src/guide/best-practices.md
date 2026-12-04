@@ -3,7 +3,7 @@
 This is a collection of recommendations for writing controllers with Metacontroller.
 
 If you have something to add to the collection, please send a pull request against
-[this document](https://www.github.com/metacontroller/metacontroller/tree/master/docs/src/guide/best-practices.md).
+[this document](https://www.github.com/metacontroller/metacontroller/tree/main/docs/src/guide/best-practices.md).
 
 [[_TOC_]]
 

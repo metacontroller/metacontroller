@@ -15,7 +15,7 @@ update by hand, or when you complete a Renovate PR that needs more work.
 | e2e Kubernetes versions | `.github/config/kind-matrix-config.json` | ascending order; the last entry is used for the Helm tests |
 | Release tooling (npm) | `package.json`, `package-lock.json` | semantic-release only; not part of the binary |
 | GitHub Actions | `.github/workflows/*.yaml` | `jactionlint` checks them in CI (config: `.github/jactionlint.yaml`) |
-| Trivy | `TRIVY_VERSION` in `static.yaml`, `master-static.yaml`, and `image-scan.yaml` | Keep all three the same. Renovate updates them. |
+| Trivy | `TRIVY_VERSION` in `static.yaml`, `main-static.yaml`, and `image-scan.yaml` | Keep all three the same. Renovate updates them. |
 
 ## PROCEDURE: ONE GO MODULE
 1. In the repo root: `go get <module>@<version>`, then `go mod tidy`.

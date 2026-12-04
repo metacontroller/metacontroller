@@ -3,7 +3,7 @@
 This is a collection of tips for debugging controllers written with Metacontroller.
 
 If you have something to add to the collection, please send a pull request against
-[this document](https://github.com/metacontroller/metacontroller/tree/master/docs/src/guide/troubleshooting.md).
+[this document](https://github.com/metacontroller/metacontroller/tree/main/docs/src/guide/troubleshooting.md).
 
 [[_TOC_]]
 
