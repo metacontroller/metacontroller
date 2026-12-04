@@ -17,16 +17,27 @@ limitations under the License.
 package framework
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"metacontroller/pkg/logging"
+	"net"
 	"os"
-	"os/exec"
 	"path"
-	"path/filepath"
 	"strconv"
+	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"sigs.k8s.io/controller-runtime/pkg/manager/signals"
@@ -42,24 +53,13 @@ import (
 
 var resourceMap *dynamicdiscovery.ResourceMap
 
-const installKubectl = `
-Cannot find kubectl, cannot run integration tests
-
-Please download kubectl and ensure it is somewhere in the PATH.
-See hack/get-kube-binaries.sh
-
-`
-
-const binariesPath = "./../hack/bin/"
+// restConfig is the configuration of the envtest kube-apiserver.
+// testMain sets it.
+var restConfig *rest.Config
 
 // manifestDir is the path from the integration test binary working dir to the
 // directory containing manifests to install Metacontroller.
 const manifestDir = "../../../manifests/production"
-
-// getKubectlPath returns a path to a kube-apiserver executable.
-func getKubectlPath() (string, error) {
-	return exec.LookPath(filepath.Join(binariesPath, "kubectl"))
-}
 
 func init() {
 	opts := zap.Options{
@@ -77,7 +77,8 @@ func defaultConfiguration() *options.Configuration {
 	}
 }
 
-// TestMain starts etcd, kube-apiserver, and metacontroller before running tests.
+// TestMain starts an envtest control plane (etcd and kube-apiserver) and
+// metacontroller before running tests.
 func TestMain(tests func() int) {
 	configuration := defaultConfiguration()
 	if err := testMain(tests, *configuration); err != nil {
@@ -86,8 +87,8 @@ func TestMain(tests func() int) {
 	}
 }
 
-// TestMainWithTargetLabelSelector starts etcd, kube-apiserver,
-// and metacontroller with a target-label-selector before running tests.
+// TestMainWithTargetLabelSelector starts an envtest control plane and
+// metacontroller with a target-label-selector before running tests.
 func TestMainWithTargetLabelSelector(tests func() int) {
 	configuration := defaultConfiguration()
 	configuration.TargetLabelSelector = "foo=bar"
@@ -97,63 +98,57 @@ func TestMainWithTargetLabelSelector(tests func() int) {
 	}
 }
 
+// ApiserverConfig returns a rest.Config to connect to the test instance.
+func ApiserverConfig() *rest.Config {
+	return rest.CopyConfig(restConfig)
+}
+
 func testMain(tests func() int, configuration options.Configuration) error {
-	if _, err := getKubectlPath(); err != nil {
-		return errors.New(installKubectl)
+	// envtest finds the etcd and kube-apiserver binaries through the
+	// KUBEBUILDER_ASSETS environment variable. "make test-setup" downloads them.
+	testEnv := &envtest.Environment{
+		CRDInstallOptions: envtest.CRDInstallOptions{
+			Paths: []string{path.Join(manifestDir, "metacontroller-crds-v1.yaml")},
+		},
+		ErrorIfCRDPathMissing: true,
 	}
-
-	stopEtcd, err := startEtcd()
+	cfg, err := testEnv.Start()
+	// The deferred call and the manager goroutine can both stop envtest.
+	// The sync.Once makes sure that envtest stops only one time.
+	var stopOnce sync.Once
+	stopTestEnv := func() {
+		stopOnce.Do(func() {
+			if err := testEnv.Stop(); err != nil {
+				logging.Logger.Error(err, "Cannot stop envtest")
+			}
+		})
+	}
+	// Start can fail after etcd and kube-apiserver already started.
+	// Stop is safe for components that did not start.
+	// Register it before the error check, so that no process keeps running.
+	defer stopTestEnv()
 	if err != nil {
-		return fmt.Errorf("cannot run integration tests: unable to start etcd: %v", err)
+		return fmt.Errorf("cannot run integration tests: unable to start envtest (missing etcd or kube-apiserver binaries is one possible cause: run make test-setup and set KUBEBUILDER_ASSETS): %w", err)
 	}
-	defer stopEtcd()
+	restConfig = cfg
+	logging.Logger.Info("Kube-apiserver started", "url", cfg.Host)
 
-	stopApiserver, err := startApiserver()
+	c, err := client.New(ApiserverConfig(), client.Options{})
 	if err != nil {
-		return fmt.Errorf("cannot run integration tests: unable to start kube-apiserver: %v", err)
+		return fmt.Errorf("cannot create a client: %w", err)
 	}
-	defer stopApiserver()
+	ctx := context.Background()
 
-	stopControllerManager, err := startControllerManager()
-	if err != nil {
-		return fmt.Errorf("cannot run integration tests: unable to start kube-controller-manager: %v", err)
+	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test"}}); err != nil {
+		return fmt.Errorf("cannot create test namespace: %w", err)
 	}
-	defer stopControllerManager()
-
-	logging.Logger.Info("Waiting for kube-apiserver to be ready...")
-	start := time.Now()
-	for {
-		time.Sleep(time.Second)
-		kubectlErr := execKubectl("create", "namespace", "test")
-		if kubectlErr == nil {
-			break
-		}
-		logging.Logger.Error(kubectlErr, "Kubectl error")
-		if time.Since(start) > time.Minute {
-			return fmt.Errorf("timed out waiting for kube-apiserver to be ready: %v", kubectlErr)
-		}
-	}
-	logging.Logger.Info("Kube-apiserver started")
 	// Create Metacontroller Namespace.
-	if err := execKubectl("apply", "-f", path.Join(manifestDir, "metacontroller-namespace.yaml")); err != nil {
-		return fmt.Errorf("cannot install metacontroller namespace: %v", err)
+	if err := createFromManifest(ctx, c, path.Join(manifestDir, "metacontroller-namespace.yaml")); err != nil {
+		return fmt.Errorf("cannot install metacontroller namespace: %w", err)
 	}
-
 	// Install Metacontroller RBAC.
-	if err := execKubectl("apply", "-f", path.Join(manifestDir, "metacontroller-rbac.yaml")); err != nil {
-		return fmt.Errorf("cannot install metacontroller RBAC: %v", err)
-	}
-
-	// Install Metacontroller CRDs.
-	if err := execKubectl("apply", "-f", path.Join(manifestDir, "metacontroller-crds-v1.yaml")); err != nil {
-		return fmt.Errorf("cannot install metacontroller CRDs: %v", err)
-	}
-	// Wait for CRDs to be created
-	if err := execKubectl("wait", "--for=condition=Established", "crd", "compositecontrollers.metacontroller.k8s.io"); err != nil {
-		return fmt.Errorf("cannot install metacontroller CRDs: %v", err)
-	}
-	if err := execKubectl("wait", "--for=condition=Established", "crd", "decoratorcontrollers.metacontroller.k8s.io"); err != nil {
-		return fmt.Errorf("cannot install metacontroller CRDs: %v", err)
+	if err := createFromManifest(ctx, c, path.Join(manifestDir, "metacontroller-rbac.yaml")); err != nil {
+		return fmt.Errorf("cannot install metacontroller RBAC: %w", err)
 	}
 
 	// In this integration test environment, there are no Nodes, so the
@@ -166,24 +161,47 @@ func testMain(tests func() int, configuration options.Configuration) error {
 	}
 	configuration.MetricsEndpoint = ":" + strconv.Itoa(port)
 	configuration.RestConfig = ApiserverConfig()
+	// Envtest sets high client limits (QPS 1000, Burst 2000) on its config.
+	// Use the production defaults of the --client-go-qps and --client-go-burst
+	// flags. Then the server under test has the same client limits as in a cluster.
+	// The helper clients of the tests keep the high limits.
+	configuration.RestConfig.QPS = 5
+	configuration.RestConfig.Burst = 10
 
-	ctx := signals.SetupSignalHandler()
+	// testMain cancels this context to stop the manager before envtest stops.
+	ctx, cancel := context.WithCancel(signals.SetupSignalHandler())
+	defer cancel()
 
 	mgr, err := server.New(ctx, configuration)
 	if err != nil {
 		return fmt.Errorf("cannot create a metacontroller server: %v", err)
 	}
+	mgrDone := make(chan struct{})
 	go func() {
-		if err := mgr.Start(ctx); err != nil {
-			logging.Logger.Error(err, "Terminating")
-			os.Exit(1)
+		defer close(mgrDone)
+		err := mgr.Start(ctx)
+		// After cancellation, an error is a part of the normal shutdown.
+		if err == nil || ctx.Err() != nil {
+			return
 		}
+		logging.Logger.Error(err, "Terminating")
+		// os.Exit does not run deferred calls. Stop envtest here, so that
+		// etcd and kube-apiserver do not continue to run.
+		stopTestEnv()
+		os.Exit(1)
+	}()
+	// Deferred calls run in reverse order. This call runs before
+	// stopTestEnv. It stops the manager and waits until the manager returns.
+	// Thus the manager does not see the kube-apiserver stop.
+	defer func() {
+		cancel()
+		<-mgrDone
 	}()
 
 	// Periodically refresh discovery to pick up newly-installed resources.
 	discoveryClient := discovery.NewDiscoveryClientForConfigOrDie(ApiserverConfig())
 	resourceMap = dynamicdiscovery.NewResourceMap(discoveryClient)
-	// We don't care about stopping this cleanly since it has no external effects.
+	// The refresh stops when the test context is cancelled.
 	resourceMap.Start(ctx, 500*time.Millisecond)
 
 	// Now actually run the tests.
@@ -193,17 +211,48 @@ func testMain(tests func() int, configuration options.Configuration) error {
 	return nil
 }
 
-func execKubectl(args ...string) error {
-	execPath, err := exec.LookPath("kubectl")
+// createFromManifest creates each object in a multi-document YAML file.
+func createFromManifest(ctx context.Context, c client.Client, manifestPath string) error {
+	file, err := os.Open(manifestPath)
 	if err != nil {
-		return fmt.Errorf("cannot exec kubectl: %v", err)
+		return err
 	}
-	cmdline := append([]string{"--server", ApiserverURL(), "--insecure-skip-tls-verify", "--token", "admin-token"}, args...)
-	logging.Logger.Info("Executing command", "command", execPath, "arguments", cmdline)
-	cmd := exec.Command(execPath, cmdline...)
-	out, err := cmd.CombinedOutput()
+	defer file.Close()
+
+	decoder := utilyaml.NewYAMLOrJSONDecoder(file, 4096)
+	for {
+		var raw json.RawMessage
+		if err := decoder.Decode(&raw); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("cannot decode %s: %w", manifestPath, err)
+		}
+		// An empty document (for example, after a "---" line) has no content.
+		raw = bytes.TrimSpace(raw)
+		if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+			continue
+		}
+		// The unstructured JSON decoder keeps integers as int64.
+		// A decode into a map makes all numbers float64.
+		obj := &unstructured.Unstructured{}
+		if err := obj.UnmarshalJSON(raw); err != nil {
+			return fmt.Errorf("cannot decode %s: %w", manifestPath, err)
+		}
+		if err := c.Create(ctx, obj); err != nil {
+			return fmt.Errorf("cannot create %s %s: %w", obj.GetKind(), obj.GetName(), err)
+		}
+	}
+}
+
+// getAvailablePort returns a TCP port that is available for binding.
+func getAvailablePort() (int, error) {
+	l, err := net.Listen("tcp", ":0")
 	if err != nil {
-		logging.Logger.Info("Executing command", "command", execPath, "arguments", cmdline, "failed with", string(out[:]))
+		return 0, fmt.Errorf("could not bind to a port: %v", err)
 	}
-	return err
+	// Another process can bind this port before we use it.
+	// This is possible but not likely.
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port, nil
 }

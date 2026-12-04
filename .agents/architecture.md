@@ -75,8 +75,9 @@ A change in these packages has a large effect. Run all tests.
 - Files that are already longer than 500 lines: `composite/controller.go`,
   `decorator/controller.go`, `controller_revision.go`, `manage_children.go`,
   `manager_test.go`, `webhook_test.go`. Do not make them longer.
-- The test apiserver uses `--authorization-mode AlwaysAllow`. Do not copy this
-  into a real cluster configuration.
+- The integration tests connect to the apiserver as a user in the
+  `system:masters` group. This user passes all RBAC checks. Do not use this
+  configuration in a real cluster.
 - `examples/catset` and `examples/bluegreen` run `controller-gen@latest`. Their
   generated output is not reproducible.
 - These root directories are local or generated, not source: `dist/`,

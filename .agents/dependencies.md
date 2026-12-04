@@ -11,7 +11,7 @@ update by hand, or when you complete a Renovate PR that needs more work.
 | Tools (Go, linters, generators, kubectl, helm, kind) | `.mise.toml` | CI uses the same file through `jdx/mise-action` |
 | Go language version | `go` directive in `go.mod` and `test/integration/go.mod`; `go` in `.mise.toml`; `golang:` image in `Dockerfile.debug` | keep them consistent |
 | Base images | `Dockerfile`, `Dockerfile.debug`, `Dockerfile.distroless*` | alpine images are pinned by digest |
-| Test apiserver and etcd | `KUBE_VERSION`, `ETCD_VERSION` in `test/integration/hack/get-kube-binaries.sh` | binaries are cached in `test/integration/hack/bin/` |
+| Test apiserver and etcd (envtest) | `ENVTEST_K8S_VERSION` in `Makefile`; `setup-envtest` in `.mise.toml` | `setup-envtest` keeps the binaries in `test/integration/hack/bin/` |
 | e2e Kubernetes versions | `.github/config/kind-matrix-config.json` | ascending order; the last entry is used for the Helm tests |
 | Release tooling (npm) | `package.json`, `package-lock.json` | semantic-release only; not part of the binary |
 | GitHub Actions | `.github/workflows/*.yaml` | `jactionlint` checks them in CI (config: `.github/jactionlint.yaml`) |
@@ -40,7 +40,8 @@ Move all `k8s.io/*` modules together. Do not mix minor versions.
    Commit the regenerated output in its own commit.
 7. For a new minor version: update `.github/config/kind-matrix-config.json`
    (add the new version, remove the oldest, for both `dev` and `dev-ssa`), and
-   examine `KUBE_VERSION`/`ETCD_VERSION` in `get-kube-binaries.sh`.
+   check `ENVTEST_K8S_VERSION` in the `Makefile`. Run `setup-envtest list`
+   to see the available versions.
 8. Do the verification steps below. API changes in client-go or
    controller-runtime frequently need code fixes in `pkg/dynamic/` and `pkg/server/`.
 
@@ -55,6 +56,7 @@ Move all `k8s.io/*` modules together. Do not mix minor versions.
 | `golangci-lint` | `make lint` — new versions can add findings |
 | `goreleaser` | `make build` and `make image` |
 | `gotestsum` | `make unit-test` |
+| `go:sigs.k8s.io/controller-runtime/tools/setup-envtest` | `make integration-test` |
 | `helm`, `helm-ct`, `yamllint`, `pipx:yamale` | chart lint; CI runs `ct lint-and-install` |
 | `go` | update the `go` directive and `Dockerfile.debug`, then do all verification steps |
 
@@ -87,9 +89,8 @@ Follow the pattern in `git log`:
 Keep one logical update in one commit. Put regenerated output in a different commit.
 
 ## TRAPS
-- `test-setup` does not download a binary that is already in `hack/bin/`. After
-  you change `KUBE_VERSION` or `ETCD_VERSION`, delete the old binaries first.
-- `get-kube-binaries.sh` downloads `linux/amd64` binaries only.
+- Keep the `setup-envtest` version in `.mise.toml` the same as
+  `sigs.k8s.io/controller-runtime` in `test/integration/go.mod`.
 - `Dockerfile.debug` installs `dlv@latest`. This is not pinned.
 - `examples/catset` and `examples/bluegreen` have Makefiles with a dead
   `CODE_GENERATOR_VERSION` pin. They run `controller-gen@latest`. Do not rely on it.

@@ -79,26 +79,29 @@ Since Metacontroller's job is ultimately to manipulate Kubernetes API objects in
 response to other Kubernetes API objects, most of the important features or
 behaviors of Metacontroller can and should be tested at this level.
 
-In the integration test environment, we start a standalone `kube-apiserver` to
-serve the REST APIs, and an `etcd` instance to back it.
+In the integration test environment, we use
+[envtest](https://book.kubebuilder.io/reference/envtest) from controller-runtime.
+Envtest starts a standalone `kube-apiserver` to serve the REST APIs, and an
+`etcd` instance to back it.
 We do *not* run any kubelets (Nodes), nor any controllers other than
 Metacontroller.
 This makes it easy for tests to control exactly what API objects Metacontroller
 sees without interference from the normal controller for each API,
 and also greatly reduces the requirements to run tests.
 
-Other than the Metacontroller codebase, all you need to run integration tests
-is to download a few binaries from a Kubernetes release.
-You can run the following script from the `test/integration` directory in to
-order to fetch the versions of these binaries currently used in continuous
-integration, and place them in `./hack/bin`:
+Other than the Metacontroller codebase, the integration tests need the
+`etcd` and `kube-apiserver` binaries.
+The `setup-envtest` tool downloads them.
+Run `mise install` to install `setup-envtest` at the version in `.mise.toml`.
+Then run this command from the repository root.
+It downloads the binaries to `test/integration/hack/bin`:
 
 ```sh
-hack/get-kube-binaries.sh
+make test-setup
 ```
 
-You can then run the integration tests with this command, which will
-automatically set the PATH to include `./hack/bin`:
+Run the integration tests with this command.
+It sets the `KUBEBUILDER_ASSETS` environment variable to the binary directory:
 
 ```sh
 make integration-test
