@@ -1,3 +1,10 @@
+## [4.19.1](https://github.com/metacontroller/metacontroller/compare/v4.19.0...v4.19.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** update k8s.io/utils digest to 229abab ([#1343](https://github.com/metacontroller/metacontroller/issues/1343)) ([c646de7](https://github.com/metacontroller/metacontroller/commit/c646de741b19ac16ca200b351c9fc83742d0ee72)), closes [#1338](https://github.com/metacontroller/metacontroller/issues/1338) — @grzesuav
+
 # [4.19.0](https://github.com/metacontroller/metacontroller/compare/v4.18.2...v4.19.0) (2026-12-04)
 
 
