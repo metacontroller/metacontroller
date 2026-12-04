@@ -6,19 +6,26 @@ different command.
 | Level | Location | Command | Needs |
 |-------|----------|---------|-------|
 | Unit | `pkg/**/*_test.go`, next to the code | `make unit-test` | nothing external |
-| Integration | `test/integration/` (separate Go module) | `make integration-test` | kube-apiserver, etcd, kubectl in `test/integration/hack/bin/` |
+| Integration | `test/integration/` (separate Go module) | `make integration-test` | envtest binaries (kube-apiserver, etcd) in `test/integration/hack/bin/` |
 | End-to-end | `examples/*/test.sh` | `cd examples && ./test.sh` | a live cluster with metacontroller installed |
 
 ## MAKE TARGETS
 ```bash
-make test-setup        # download kube binaries to test/integration/hack/bin, create hack/tmp
-make unit-test         # runs test-setup, then gotestsum -race with coverage
+make test-tmp          # creates test/integration/hack/tmp
+make test-setup        # runs test-tmp, then setup-envtest downloads envtest binaries to test/integration/hack/bin
+make unit-test         # runs test-tmp, then gotestsum -race with coverage; downloads no envtest binaries
 make integration-test  # runs test-setup, then gotestsum in test/integration, -timeout 5m -parallel 1
 ```
 
-- The Makefile puts `test/integration/hack/bin` first on `PATH`. The integration
-  framework needs that. A bare `go test ./...` from the repo root does not
-  run the integration suites and does not find the binaries.
+- The Makefile sets `KUBEBUILDER_ASSETS` to the envtest binary directory.
+  The integration framework needs that. A bare `go test ./...` from the repo
+  root does not run the integration suites and does not find the binaries.
+- `ENVTEST_K8S_VERSION` in the `Makefile` sets the Kubernetes version of the
+  envtest binaries. `setup-envtest` comes from `.mise.toml`.
+- `make integration-test` stops with an error if `setup-envtest` fails or
+  returns an empty path.
+- `make test-setup` needs no network when the binaries of that version are
+  already in `test/integration/hack/bin/`.
 - `unit-test` covers the root module without `/test/integration/` and `/examples/`.
 - Coverage files go to `test/integration/hack/tmp/`. Do not read or commit them.
 - Tools come from `.mise.toml`. Run `mise install` if `gotestsum` is not found.
@@ -32,7 +39,10 @@ Always complete the work with the full `make` targets.
 gotestsum -- -race ./pkg/hooks/... -run 'TestResolveCABundle'
 
 # integration: one suite, one test (run make test-setup one time first)
-cd test/integration && PATH="$PWD/hack/bin:$PATH" \
+# V is the Kubernetes version from the Makefile. make integration-test uses the same version.
+cd test/integration && \
+  V="$(sed -n 's/^ENVTEST_K8S_VERSION ?= //p' ../../Makefile)" && \
+  KUBEBUILDER_ASSETS="$(setup-envtest use "$V" -i --bin-dir "$PWD/hack/bin" -p path)" \
   gotestsum -- ./composite/... -run 'TestSyncWebhookV2' -timeout 5m -parallel 1
 ```
 
@@ -63,9 +73,12 @@ cd test/integration && PATH="$PWD/hack/bin:$PATH" \
   `pkg/controller/decorator`, and the other way round.
 
 ## INTEGRATION TESTS
-The framework starts etcd, kube-apiserver, and kube-controller-manager as
-processes. It starts the metacontroller server inside the test binary. There
-are no nodes and no kubelets, so pods do not run.
+The framework uses controller-runtime envtest. Envtest starts etcd and
+kube-apiserver as processes and installs the metacontroller CRDs. The
+framework starts the metacontroller server inside the test binary. There are
+no nodes, no kubelets, and no built-in controllers. Pods do not run. The
+garbage collector does not delete objects. A deleted namespace stays in the
+`Terminating` phase.
 
 Suites, one directory each:
 `composite`, `decorator`, `composite_with_auth`, `decorator_with_auth`,
@@ -75,9 +88,8 @@ Framework files in `test/integration/framework/`:
 
 | File | Role |
 |------|------|
-| `main.go` | `TestMain`, `TestMainWithTargetLabelSelector`; starts all processes |
+| `main.go` | `TestMain`, `TestMainWithTargetLabelSelector`, `ApiserverConfig`; starts envtest and the metacontroller server |
 | `fixture.go` | `Fixture`, `NewFixture`, `TearDown`, `Wait`, `CreateNamespace` |
-| `apiserver.go`, `etcd.go`, `controllermanager.go` | process setup; `ApiserverURL`, `ApiserverConfig` |
 | `crd.go` | `CreateCRD`, `UnstructuredCRD` |
 | `metacontroller.go` | `CreateCompositeController`, `CreateDecoratorController`, `CRDResourceRule` |
 | `webhook.go` | `ServeWebhook` |
@@ -137,8 +149,13 @@ Rules:
 | User-visible workflow | an example in `examples/` with a `test.sh` |
 
 ## TRAPS
-- The test apiserver uses `--authorization-mode AlwaysAllow`. This is for
-  tests only. RBAC errors do not show in integration tests.
+- The test client is a user in the `system:masters` group. This user passes
+  all RBAC checks. RBAC errors do not show in integration tests.
+- Do not use the same namespace name twice in one suite package. There is no
+  namespace controller. A deleted namespace stays in the `Terminating` phase.
+  If you create a namespace with the same name again, the operation fails.
+- Envtest sets the client limits to QPS 1000 and Burst 2000 on its
+  `rest.Config`. The tests do not find problems with client-side throttling.
 - `-parallel 1` is intentional. Do not add `t.Parallel()` to integration tests.
-- `test-setup` keeps old binaries. If `KUBE_VERSION` changed, delete
-  `test/integration/hack/bin/` first.
+- `test/integration/hack/bin/` keeps the binaries of old envtest versions.
+  You can delete the directory. `make test-setup` downloads the binaries again.

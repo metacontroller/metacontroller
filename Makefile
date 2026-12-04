@@ -1,5 +1,4 @@
 PWD := ${CURDIR}
-PATH := $(PWD)/test/integration/hack/bin:$(PATH)
 TAG?= dev
 ADDITIONAL_BUILD_ARGUMENTS?=""
 DOCKERFILE?="Dockerfile"
@@ -9,6 +8,10 @@ API_GROUPS := metacontroller/v1alpha1
 
 export GO111MODULE=on
 export GOTESTSUM_FORMAT=pkgname
+
+# This is the Kubernetes version of the envtest binaries (etcd and kube-apiserver) for the integration tests.
+ENVTEST_K8S_VERSION ?= 1.35.0
+ENVTEST_BIN_DIR := $(PWD)/test/integration/hack/bin
 
 PKGS = $(shell go list ./... | grep -v '/test/integration/\|/examples/')
 COVER_PKGS = $(shell echo ${PKGS} | tr " " ",")
@@ -24,7 +27,7 @@ build_debug: DEBUG=true
 build_debug: build
 
 .PHONY: unit-test
-unit-test: test-setup
+unit-test: test-tmp
 	@gotestsum -- -race -coverpkg="${COVER_PKGS}" -coverprofile=test/integration/hack/tmp/unit-test-coverage.out ${PKGS}
 
 .PHONY: lint
@@ -33,13 +36,22 @@ lint:
 
 .PHONY: integration-test
 integration-test: test-setup
-	@cd ./test/integration; \
- 	gotestsum -- -coverpkg="${COVER_PKGS}" -coverprofile=hack/tmp/integration-test-coverage.out ./... -timeout 5m -parallel 1
+	@assets="$$(setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir "$(ENVTEST_BIN_DIR)" -i -p path)" || { \
+		echo "setup-envtest failed to find the envtest binaries. Run 'make test-setup'." >&2; exit 1; }; \
+	if [ -z "$$assets" ]; then \
+		echo "setup-envtest returned an empty path. Run 'make test-setup'." >&2; exit 1; \
+	fi; \
+	cd ./test/integration; \
+	KUBEBUILDER_ASSETS="$$assets" \
+	gotestsum -- -coverpkg="${COVER_PKGS}" -coverprofile=hack/tmp/integration-test-coverage.out ./... -timeout 5m -parallel 1
+
+.PHONY: test-tmp
+test-tmp:
+	mkdir -p ./test/integration/hack/tmp
 
 .PHONY: test-setup
-test-setup:
-	./test/integration/hack/get-kube-binaries.sh; \
-	mkdir -p ./test/integration/hack/tmp; \
+test-setup: test-tmp
+	setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir "$(ENVTEST_BIN_DIR)"
 
 .PHONY: image
 image: build

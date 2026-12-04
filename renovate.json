@@ -23,6 +23,14 @@
       ]
     },
     {
+      "matchPackageNames": [
+        "sigs.k8s.io/controller-runtime",
+        "sigs.k8s.io/controller-runtime/tools/setup-envtest",
+        "go:sigs.k8s.io/controller-runtime/tools/setup-envtest"
+      ],
+      "groupName": "controller-runtime"
+    },
+    {
       "matchManagers": [
         "dockerfile",
         "gomod"
@@ -42,6 +50,21 @@
         "gomodTidy",
         "gomodUpdateImportPaths"
       ]
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update ENVTEST_K8S_VERSION in the Makefile",
+      "managerFilePatterns": [
+        "/(^|/)Makefile$/"
+      ],
+      "matchStrings": [
+        "ENVTEST_K8S_VERSION \\?= (?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "depNameTemplate": "kubernetes-sigs/controller-tools",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^envtest-v(?<version>.+)$"
     }
   ]
 }
