@@ -289,14 +289,14 @@ func (pc *parentController) Start() {
 			pc.logger.Error(err, "Unable to AddEventHandler Informer to Parent Informer", "controller", pc.cc.Name)
 		}
 	}
-	pc.childInformers.ForEach(func(_ schema.GroupVersionResource, childInformer *dynamicinformer.ResourceInformer) {
+	pc.childInformers.ForEach(func(gvr schema.GroupVersionResource, childInformer *dynamicinformer.ResourceInformer) {
 		// Skip the children that the informer replays to a new handler. The
 		// parent handler above adds each parent to the queue, and each sync
 		// reads the children from the cache. Without the skip, each cached
 		// orphan would cost one search through all parents.
 		_, err := childInformer.Informer().AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
 			AddFunc:    dynamicinformer.SkipInitialList(pc.onChildAdd),
-			UpdateFunc: pc.onChildUpdate,
+			UpdateFunc: common.NewChildUpdateHandler(pc.ignoresStatusChanges(gvr), pc.onChildAdd, pc.logger),
 			DeleteFunc: pc.onChildDelete,
 		})
 		if err != nil {
@@ -507,21 +507,6 @@ func (pc *parentController) onChildAdd(obj interface{}) {
 	for _, parent := range parents {
 		pc.enqueueParentObject(parent)
 	}
-}
-
-func (pc *parentController) onChildUpdate(old, cur interface{}) {
-	oldChild := old.(*unstructured.Unstructured)
-	curChild := cur.(*unstructured.Unstructured)
-
-	// Don't sync if it's a no-op update (probably a relist/resync).
-	// We don't care about resyncs for children; we rely on the parent resync.
-	if oldChild.GetResourceVersion() == curChild.GetResourceVersion() {
-		return
-	}
-
-	// Other than that, we treat updates the same as creates.
-	// Level-triggered controllers shouldn't care what the old state was.
-	pc.onChildAdd(cur)
 }
 
 func (pc *parentController) onChildDelete(obj interface{}) {

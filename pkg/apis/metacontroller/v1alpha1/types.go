@@ -89,9 +89,16 @@ const (
 	ChildUpdateRollingInPlace  ChildUpdateMethod = "RollingInPlace"
 )
 
+// +kubebuilder:validation:XValidation:rule="!(has(self.ignoreStatusChanges) && self.ignoreStatusChanges && has(self.updateStrategy) && has(self.updateStrategy.method) && (self.updateStrategy.method == 'RollingInPlace' || (self.updateStrategy.method == 'RollingRecreate' && has(self.updateStrategy.statusChecks) && has(self.updateStrategy.statusChecks.conditions) && size(self.updateStrategy.statusChecks.conditions) > 0)))",message="Do not set ignoreStatusChanges with RollingInPlace or with statusChecks conditions"
 type CompositeControllerChildResourceRule struct {
 	ResourceRule   `json:",inline"`
 	UpdateStrategy *CompositeControllerChildUpdateStrategy `json:"updateStrategy,omitempty"`
+	// IgnoreStatusChanges set to true stops a sync when only the status of a
+	// child of this type changes. You cannot use it with RollingInPlace,
+	// or with a rolling update that has status checks. These updates read the
+	// child status to continue.
+	// +optional
+	IgnoreStatusChanges *bool `json:"ignoreStatusChanges,omitempty"`
 }
 
 type CompositeControllerChildUpdateStrategy struct {
@@ -420,6 +427,10 @@ type AnnotationSelector struct {
 type DecoratorControllerAttachmentRule struct {
 	ResourceRule   `json:",inline"`
 	UpdateStrategy *DecoratorControllerAttachmentUpdateStrategy `json:"updateStrategy,omitempty"`
+	// IgnoreStatusChanges set to true stops a sync when only the status of an
+	// attachment of this type changes.
+	// +optional
+	IgnoreStatusChanges *bool `json:"ignoreStatusChanges,omitempty"`
 }
 
 type DecoratorControllerAttachmentUpdateStrategy struct {

@@ -134,6 +134,50 @@ Each entry in the `attachments` list has the following fields:
 | `apiVersion` | The API `group/version` of the attached resource, or just `version` for core APIs. (e.g. `v1`, `apps/v1`, `batch/v1`) |
 | `resource`   | The canonical, lowercase, plural name of the attached resource. (e.g. `deployments`, `replicasets`, `statefulsets`) |
 | [`updateStrategy`](#attachment-update-strategy) | An optional field that specifies how to update attachments when they already exist but don't match your desired state. **If no update strategy is specified, attachments of that type will never be updated if they already exist.** |
+| [`ignoreStatusChanges`](#ignore-attachment-status-changes) | An optional field. If it is `true`, a change of only the `status` of an attachment of this type does not start a sync. This field is not the same as `ignoreStatusChanges` of a resource in `resources`. |
+
+### Ignore Attachment Status Changes
+
+Each update of an attachment object starts a sync of its target object. This also
+occurs when only the `status` of the attachment changes. Some controllers write the
+`status` often. For example, the HorizontalPodAutoscaler controller
+writes the `status` of each HPA when its metrics change.
+
+Set `ignoreStatusChanges: true` in a rule to stop these syncs. Then a sync
+does not start when the old and the new attachment object are different only in
+these fields:
+
+- `status`
+- `metadata.resourceVersion`
+- `metadata.managedFields`
+
+All other changes start a sync, for example a change of `spec`, `data`,
+labels, annotations, finalizers, or owner references. Create and delete
+events always start a sync.
+
+Do not set this field if your `sync` hook reads the `status` of these
+attachments. For example, a hook that copies `readyReplicas` of a Deployment to the
+target object `status` needs the status changes. If you set the field, the hook
+sees a new attachment `status` only at the next sync or resync. Thus, a target
+object `status` that the hook makes from the attachment `status` can be old
+until then.
+
+In some cases, the field has no effect. This is safe. Examples:
+
+- A kind has no `status`, for example `ConfigMap`, `Secret`, or
+  `ServiceAccount`. Each change of these objects starts a sync.
+- A kind writes status data outside `status`. For example, the `autoscaling/v1`
+  HPA writes conditions and metrics into annotations. Use `autoscaling/v2`.
+  Other examples are `Endpoints`, `EndpointSlice`, and `Lease`.
+- A custom resource has no status subresource. Then a change of `status` also
+  increments `metadata.generation`.
+
+Status changes of [related objects](./customize.md) still start a sync.
+
+Helm does not upgrade the CRDs in the `crds/` directory of a chart. If the
+cluster has old CompositeController or DecoratorController CRDs, the API
+server removes this field without a message. Then the field has no effect.
+Apply the new CRDs before you use this field.
 
 ### Attachment Update Strategy
 
