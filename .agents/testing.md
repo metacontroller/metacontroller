@@ -159,6 +159,16 @@ Rules:
   the `--client-go-qps` and `--client-go-burst` flags. The helper clients of
   the tests keep the high limits. If you change these flag defaults, change
   the values in `framework/main.go` too.
+- The garbage collector does not run. An integration test cannot check that
+  Kubernetes deletes a child object through its `ownerReferences` after the
+  parent is deleted. Check that the child has the correct `ownerReferences`.
+  Use an end-to-end test on kind to check the cascading deletion.
+- The framework disables the metrics server of metacontroller
+  (`MetricsEndpoint` is `"0"`). An integration test cannot read metrics. Use a
+  unit test for metrics.
+- The framework waits for the first discovery refresh before the tests start.
+  Discovery finds a new CRD only after the next refresh. `f.CreateCRD` waits
+  for it. If you create a CRD in a different way, wait with `f.Wait`.
 - `-parallel 1` is intentional. Do not add `t.Parallel()` to integration tests.
 - `test/integration/hack/bin/` keeps the binaries of old envtest versions.
   You can delete the directory. `make test-setup` downloads the binaries again.
