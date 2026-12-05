@@ -113,12 +113,19 @@ func (cc *FakeCustomizableController) GetEndpointConfigs() []v1alpha1.EndpointCo
 }
 
 func NewSerializingExecutorStub(responseJson string) hooks.Hook {
-	return &serializingHookExecutorStub{response: responseJson}
+	return &serializingHookExecutorStub{response: responseJson, version: v1alpha1.HookVersionV1}
+}
+
+// NewSerializingExecutorStubWithVersion is NewSerializingExecutorStub for a
+// hook with the given version.
+func NewSerializingExecutorStubWithVersion(responseJson string, version v1alpha1.HookVersion) hooks.Hook {
+	return &serializingHookExecutorStub{response: responseJson, version: version}
 }
 
 // serializingHookExecutorStub is Hook stub to deserialize given json as response
 type serializingHookExecutorStub struct {
 	response string
+	version  v1alpha1.HookVersion
 }
 
 func (s serializingHookExecutorStub) IsEnabled() bool {
@@ -126,7 +133,7 @@ func (s serializingHookExecutorStub) IsEnabled() bool {
 }
 
 func (s serializingHookExecutorStub) GetVersion() v1alpha1.HookVersion {
-	return v1alpha1.HookVersionV1
+	return s.version
 }
 
 func (s serializingHookExecutorStub) Call(ctx context.Context, request api.WebhookRequest, response interface{}) error {

@@ -712,7 +712,7 @@ func (pc *parentController) syncParentObject(ctx context.Context, parent *unstru
 	var manageErr error
 	if parent.GetDeletionTimestamp() == nil || pc.finalizer.ShouldFinalize(parent) {
 		// Reconcile children.
-		if err := common.ManageChildren(ctx, pc.dynClient, pc.updateStrategy, parent, observedChildren, desiredChildren, pc.ssaOptions); err != nil {
+		if err := common.ManageChildren(ctx, pc.dynClient, pc.updateStrategy, parent, observedChildren, desiredChildren, pc.ssaOptions, syncResult.GracePeriodSeconds); err != nil {
 			manageErr = fmt.Errorf("can't reconcile children for %v %v/%v: %w", pc.parentResource.Kind, parent.GetNamespace(), parent.GetName(), err)
 		}
 	}

@@ -223,32 +223,7 @@ func (pc *parentController) syncRevisions(ctx context.Context, parent *unstructu
 		}
 	}
 
-	// Build a single, aggregated syncResult.
-	// We only take parent status from the latest revision.
-	syncResult := &v1.CompositeHookResponse{
-		Status:   latest.syncResult.Status,
-		Children: desiredChildren.List(),
-	}
-
-	// Aggregate `resyncAfterSeconds` from all revisions.
-	// The smallest positive value wins.
-	for _, pr := range parentRevisions {
-		if resync := pr.syncResult.ResyncAfterSeconds; resync > 0 &&
-			(syncResult.ResyncAfterSeconds == 0 || resync < syncResult.ResyncAfterSeconds) {
-			syncResult.ResyncAfterSeconds = resync
-		}
-	}
-
-	// Aggregate `finalized` from all revisions. We're finalized if all agree.
-	syncResult.Finalized = true
-	for _, pr := range parentRevisions {
-		if !pr.syncResult.Finalized {
-			syncResult.Finalized = false
-			break
-		}
-	}
-
-	return syncResult, nil
+	return aggregateRevisionResults(parentRevisions, desiredChildren.List()), nil
 }
 
 func (pc *parentController) manageRevisions(ctx context.Context, parent *unstructured.Unstructured, observedRevisions, desiredRevisions []*v1alpha1.ControllerRevision) error {
