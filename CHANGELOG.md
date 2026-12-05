@@ -1,3 +1,10 @@
+# [4.20.0](https://github.com/metacontroller/metacontroller/compare/v4.19.1...v4.20.0) (2026-12-05)
+
+
+### Features
+
+* **controller:** [#875](https://github.com/metacontroller/metacontroller/issues/875) - add gracePeriodSeconds to the hook response ([#1350](https://github.com/metacontroller/metacontroller/issues/1350)) ([c1c0503](https://github.com/metacontroller/metacontroller/commit/c1c05039577cbda09de3a815f41c7141b615554a)) — @grzesuav
+
 ## [4.19.1](https://github.com/metacontroller/metacontroller/compare/v4.19.0...v4.19.1) (2026-12-04)
 
 

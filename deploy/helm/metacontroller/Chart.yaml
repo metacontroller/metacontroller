@@ -1,6 +1,6 @@
 apiVersion: v2
-version: 4.19.1
-appVersion: v4.19.1
+version: 4.20.0
+appVersion: v4.20.0
 kubeVersion: '^1.14.0-0'
 name: metacontroller-helm
 description: Writing kubernetes controllers can be simple
