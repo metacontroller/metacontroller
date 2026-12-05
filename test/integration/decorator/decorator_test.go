@@ -70,7 +70,7 @@ func TestSyncWebhook(t *testing.T) {
 	f.CreateDecoratorController("dc", hook.URL, "", framework.CRDResourceRule(parentCRD), framework.CRDResourceRule(childCRD), nil)
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-sync-webhook")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -107,23 +107,24 @@ func TestResyncAfter(t *testing.T) {
 			return nil, err
 		}
 		resp := v1.DecoratorHookResponse{}
-		if req.Object.Object["status"] == nil {
+		switch {
+		case req.Object.Object["status"] == nil:
 			// If status hasn't been set yet, set it. This is the "zeroth" sync.
 			// Metacontroller will set our status and then the object should quiesce.
 			resp.Status = map[string]interface{}{}
-		} else if lastSync.IsZero() {
+		case lastSync.IsZero():
 			// This should be the final sync before quiescing. Do nothing except
 			// request a resync. Other than our resyncAfter request, there should be
 			// nothing that causes our object to get resynced.
 			lastSync = time.Now()
 			resp.ResyncAfterSeconds = 0.1
-		} else if !done {
+		case !done:
 			done = true
 			// This is the second sync. Report how much time elapsed.
 			resp.Status = map[string]interface{}{
 				"elapsedSeconds": time.Since(lastSync).Seconds(),
 			}
-		} else {
+		default:
 			// If we're done, just freeze the status.
 			resp.Status = req.Object.Object["status"].(map[string]interface{})
 		}
@@ -133,7 +134,7 @@ func TestResyncAfter(t *testing.T) {
 	f.CreateDecoratorController("test-resync-after", hook.URL, "", framework.CRDResourceRule(parentCRD), nil, nil)
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-resync-after")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +144,9 @@ func TestResyncAfter(t *testing.T) {
 	var elapsedSeconds float64
 	err = f.Wait(func() (bool, error) {
 		parent, err := parentClient.Namespace(ns).Get(context.TODO(), "test-resync-after", metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
 		val, found, err := unstructured.NestedFloat64(parent.Object, "status", "elapsedSeconds")
 		if err != nil || !found {
 			// The value hasn't been populated. Keep waiting.
@@ -244,7 +248,7 @@ func TestCustomizeWebhook(t *testing.T) {
 	f.CreateDecoratorController("dc", syncHook.URL, customizeHook.URL, framework.CRDResourceRule(parentCRD), framework.CRDResourceRule(childCRD), nil)
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-customize-webhook")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err = parentClient.Namespace(namespace).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)

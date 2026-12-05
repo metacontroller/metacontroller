@@ -60,6 +60,9 @@ var restConfig *rest.Config
 // directory containing manifests to install Metacontroller.
 const manifestDir = "../../../manifests/production"
 
+// testNamespace is a namespace that testMain creates before the tests start.
+const testNamespace = "test"
+
 func init() {
 	opts := zap.Options{
 		Development: true,
@@ -138,7 +141,7 @@ func testMain(tests func() int, configuration options.Configuration) error {
 	}
 	ctx := context.Background()
 
-	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test"}}); err != nil {
+	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNamespace}}); err != nil {
 		return fmt.Errorf("cannot create test namespace: %w", err)
 	}
 	// Create Metacontroller Namespace.
@@ -171,7 +174,7 @@ func testMain(tests func() int, configuration options.Configuration) error {
 
 	mgr, err := server.New(ctx, configuration)
 	if err != nil {
-		return fmt.Errorf("cannot create a metacontroller server: %v", err)
+		return fmt.Errorf("cannot create a metacontroller server: %w", err)
 	}
 	mgrDone := make(chan struct{})
 	go func() {

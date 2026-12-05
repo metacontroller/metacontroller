@@ -21,9 +21,10 @@ import (
 
 	"k8s.io/utils/ptr"
 
+	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"metacontroller/pkg/apis/metacontroller/v1alpha1"
 )
 
 func CRDResourceRule(crd *apiextensions.CustomResourceDefinition) *v1alpha1.ResourceRule {
@@ -54,7 +55,7 @@ func (f *Fixture) CreateCompositeController(name, syncHookURL string, customizeH
 
 	cc := &v1alpha1.CompositeController{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default",
+			Namespace: metav1.NamespaceDefault,
 			Name:      name,
 		},
 		Spec: v1alpha1.CompositeControllerSpec{
@@ -78,7 +79,7 @@ func (f *Fixture) CreateCompositeController(name, syncHookURL string, customizeH
 
 	// Add labels if specified.
 	if labels != nil {
-		cc.ObjectMeta.Labels = *labels
+		cc.Labels = *labels
 	}
 
 	err := f.metacontroller.Create(context.Background(), cc)
@@ -109,7 +110,7 @@ func (f *Fixture) CreateCompositeControllerWithBearerAuth(
 	inlinePEM := string(caBundlePEM)
 	cc := &v1alpha1.CompositeController{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default",
+			Namespace: metav1.NamespaceDefault,
 			Name:      name,
 		},
 		Spec: v1alpha1.CompositeControllerSpec{
@@ -166,7 +167,7 @@ func (f *Fixture) CreateCompositeControllerWithBasicAuth(
 	inlinePEM := string(caBundlePEM)
 	cc := &v1alpha1.CompositeController{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default",
+			Namespace: metav1.NamespaceDefault,
 			Name:      name,
 		},
 		Spec: v1alpha1.CompositeControllerSpec{
@@ -218,7 +219,7 @@ func (f *Fixture) CreateCompositeControllerWithEndpointConfigs(
 
 	cc := &v1alpha1.CompositeController{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default",
+			Namespace: metav1.NamespaceDefault,
 			Name:      name,
 		},
 		Spec: v1alpha1.CompositeControllerSpec{
@@ -264,7 +265,7 @@ func (f *Fixture) CreateDecoratorControllerWithBearerAuth(
 	inlinePEM := string(caBundlePEM)
 	dc := &v1alpha1.DecoratorController{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default",
+			Namespace: metav1.NamespaceDefault,
 			Name:      name,
 		},
 		Spec: v1alpha1.DecoratorControllerSpec{
@@ -321,7 +322,7 @@ func (f *Fixture) CreateDecoratorControllerWithBasicAuth(
 	inlinePEM := string(caBundlePEM)
 	dc := &v1alpha1.DecoratorController{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default",
+			Namespace: metav1.NamespaceDefault,
 			Name:      name,
 		},
 		Spec: v1alpha1.DecoratorControllerSpec{
@@ -372,7 +373,7 @@ func (f *Fixture) CreateDecoratorControllerWithEndpointConfigs(
 
 	dc := &v1alpha1.DecoratorController{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default",
+			Namespace: metav1.NamespaceDefault,
 			Name:      name,
 		},
 		Spec: v1alpha1.DecoratorControllerSpec{
@@ -438,7 +439,7 @@ func (f *Fixture) createDecoratorController(name, syncHookURL, customizeHookUrl 
 
 	dc := &v1alpha1.DecoratorController{
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: "default",
+			Namespace: metav1.NamespaceDefault,
 			Name:      name,
 		},
 		Spec: v1alpha1.DecoratorControllerSpec{
@@ -459,7 +460,7 @@ func (f *Fixture) createDecoratorController(name, syncHookURL, customizeHookUrl 
 
 	// Add labels if specified.
 	if labels != nil {
-		dc.ObjectMeta.Labels = *labels
+		dc.Labels = *labels
 	}
 
 	err := f.metacontroller.Create(context.Background(), dc)

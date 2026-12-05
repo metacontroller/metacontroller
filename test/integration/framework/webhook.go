@@ -46,7 +46,7 @@ func (f *Fixture) ServeWebhook(handler func(request []byte) (response []byte, er
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(resp)
+		_, _ = w.Write(resp)
 	}))
 	f.deferTeardown(func() error {
 		srv.Close()
@@ -76,7 +76,7 @@ func (f *Fixture) ServeWebhookTLS(handler func(request []byte) (response []byte,
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(resp)
+		_, _ = w.Write(resp)
 	})
 }
 

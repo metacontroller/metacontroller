@@ -72,7 +72,7 @@ func TestSyncWebhookV2(t *testing.T) {
 	}
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-sync-webhook-v2")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +183,7 @@ func TestCustomizeWebhookV2(t *testing.T) {
 	}
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-customize-webhook-v2")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err = parentClient.Namespace(namespace).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)

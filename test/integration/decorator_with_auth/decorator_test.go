@@ -24,8 +24,8 @@ import (
 	"strings"
 	"testing"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/json"
@@ -63,7 +63,6 @@ func TestBearerTokenAuth(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			ns := "test-dec-bearer-" + strings.ToLower(tc.name)
 			parentName := ns
@@ -101,7 +100,7 @@ func TestBearerTokenAuth(t *testing.T) {
 			)
 
 			parent := framework.UnstructuredCRD(parentCRD, parentName)
-			unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+			framework.SetMatchLabels(t, parent, labels)
 			if _, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +141,6 @@ func TestBasicAuth(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			ns := "test-dec-basic-" + strings.ToLower(tc.name)
 			parentName := ns
@@ -181,7 +179,7 @@ func TestBasicAuth(t *testing.T) {
 			)
 
 			parent := framework.UnstructuredCRD(parentCRD, parentName)
-			unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+			framework.SetMatchLabels(t, parent, labels)
 			if _, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}
@@ -223,7 +221,6 @@ func TestEndpointConfigsBearerToken(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			ns := "test-dec-conn-bearer-" + strings.ToLower(tc.name)
 			parentName := ns
@@ -283,7 +280,7 @@ func TestEndpointConfigsBearerToken(t *testing.T) {
 			)
 
 			parent := framework.UnstructuredCRD(parentCRD, parentName)
-			unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+			framework.SetMatchLabels(t, parent, labels)
 			if _, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{}); err != nil {
 				t.Fatal(err)
 			}

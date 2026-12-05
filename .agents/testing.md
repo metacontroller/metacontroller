@@ -69,6 +69,7 @@ cd test/integration && \
   in `metacontroller_test.go`. The fixture sets `newController` to a stub. No
   informer starts.
 - `goconst` is off for `_test.go` files. All other linters apply.
+- `make lint` also examines the `test/integration` module.
 - A change in `pkg/controller/composite` usually needs the same test in
   `pkg/controller/decorator`, and the other way round.
 
@@ -120,6 +121,8 @@ Rules:
 - Use a namespace and CRD kinds that are unique for each test. All tests in
   a suite share one apiserver.
 - Poll with `f.Wait`. Do not use `time.Sleep`.
+- Use `framework.SetMatchLabels` to set the selector of a parent object.
+  Use `framework.SelectorLabel` as the label key.
 - Put hook API v2 tests in a `_v2_test.go` file in the same directory. Do not
   make a new directory for v2.
 - Make a new suite directory only if the test needs a different server

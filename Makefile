@@ -33,6 +33,7 @@ unit-test: test-tmp
 .PHONY: lint
 lint:
 	golangci-lint run --timeout 10m ./...
+	cd ./test/integration && golangci-lint run --timeout 10m ./...
 
 .PHONY: integration-test
 integration-test: test-setup
