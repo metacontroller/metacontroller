@@ -18,6 +18,7 @@ package framework
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -139,7 +140,10 @@ func (f *Fixture) Wait(condition func() (bool, error)) error {
 			f.t.Logf("error while waiting for condition: %v", err)
 		}
 		if time.Since(start) > defaultWaitTimeout {
-			return fmt.Errorf("timed out waiting for condition (%v)", err)
+			if err != nil {
+				return fmt.Errorf("timed out waiting for condition: %w", err)
+			}
+			return errors.New("timed out waiting for condition")
 		}
 		time.Sleep(defaultWaitInterval)
 	}

@@ -74,7 +74,7 @@ func TestSyncWebhook(t *testing.T) {
 	f.CreateCompositeController("test-sync-webhook", hook.URL, "", framework.CRDResourceRule(parentCRD), framework.CRDResourceRule(childCRD), nil)
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-sync-webhook")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -141,8 +141,10 @@ func TestCascadingDelete(t *testing.T) {
 	f.CreateCompositeController("test-cascading-delete", hook.URL, "", framework.CRDResourceRule(parentCRD), &v1alpha1.ResourceRule{APIVersion: "batch/v1", Resource: "jobs"}, nil)
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-cascading-delete")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
-	unstructured.SetNestedField(parent.Object, int64(1), "spec", "replicas")
+	framework.SetMatchLabels(t, parent, labels)
+	if err := unstructured.SetNestedField(parent.Object, int64(1), "spec", "replicas"); err != nil {
+		t.Fatal(err)
+	}
 	var err error
 	if parent, err = parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
@@ -160,7 +162,9 @@ func TestCascadingDelete(t *testing.T) {
 	// Now that child exists, tell parent to delete it.
 	t.Logf("Updating parent to set replicas=0...")
 	_, err = parentClient.Namespace(ns).AtomicUpdate(context.Background(), parent, func(obj *unstructured.Unstructured) bool {
-		unstructured.SetNestedField(obj.Object, int64(0), "spec", "replicas")
+		if err := unstructured.SetNestedField(obj.Object, int64(0), "spec", "replicas"); err != nil {
+			t.Fatal(err)
+		}
 		return true
 	})
 	if err != nil {
@@ -205,23 +209,24 @@ func TestResyncAfter(t *testing.T) {
 			return nil, err
 		}
 		resp := v1.CompositeHookResponse{}
-		if req.Parent.Object["status"] == nil {
+		switch {
+		case req.Parent.Object["status"] == nil:
 			// If status hasn't been set yet, set it. This is the "zeroth" sync.
 			// Metacontroller will set our status and then the object should quiesce.
 			resp.Status = map[string]interface{}{}
-		} else if lastSync.IsZero() {
+		case lastSync.IsZero():
 			// This should be the final sync before quiescing. Do nothing except
 			// request a resync. Other than our resyncAfter request, there should be
 			// nothing that causes our object to get resynced.
 			lastSync = time.Now()
 			resp.ResyncAfterSeconds = 0.1
-		} else if !done {
+		case !done:
 			done = true
 			// This is the second sync. Report how much time elapsed.
 			resp.Status = map[string]interface{}{
 				"elapsedSeconds": time.Since(lastSync).Seconds(),
 			}
-		} else {
+		default:
 			// If we're done, just freeze the status.
 			resp.Status = req.Parent.Object["status"].(map[string]interface{})
 		}
@@ -231,7 +236,7 @@ func TestResyncAfter(t *testing.T) {
 	f.CreateCompositeController("test-resync-after", hook.URL, "", framework.CRDResourceRule(parentCRD), nil, nil)
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-resync-after")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -241,6 +246,9 @@ func TestResyncAfter(t *testing.T) {
 	var elapsedSeconds float64
 	err = f.Wait(func() (bool, error) {
 		parent, err := parentClient.Namespace(ns).Get(context.TODO(), "test-resync-after", metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
 		val, found, err := unstructured.NestedFloat64(parent.Object, "status", "elapsedSeconds")
 		if err != nil || !found {
 			// The value hasn't been populated. Keep waiting.
@@ -341,7 +349,7 @@ func TestCustomizeWebhook(t *testing.T) {
 	f.CreateCompositeController("test-customize-webhook", syncHook.URL, customizeHook.URL, framework.CRDResourceRule(parentCRD), framework.CRDResourceRule(childCRD), nil)
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-customize-webhook")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err = parentClient.Namespace(namespace).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -371,7 +379,6 @@ func TestFailIfNoStatusSubresourceInParentCRD(t *testing.T) {
 	childCRD, _ := f.CreateCRD("TestSyncWebhookChild", apiextensions.NamespaceScoped)
 	eventsClient := f.Clientset().CoreV1().Events("default")
 	hook := f.ServeWebhook(func(body []byte) ([]byte, error) {
-
 		resp := v1.CompositeHookResponse{}
 		return json.Marshal(resp)
 	})
@@ -379,7 +386,7 @@ func TestFailIfNoStatusSubresourceInParentCRD(t *testing.T) {
 	f.CreateCompositeController("test-sync-webhook", hook.URL, "", framework.CRDResourceRule(parentCRD), framework.CRDResourceRule(childCRD), nil)
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-sync-webhook")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err := parentClient.Namespace(namespace).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +473,7 @@ func TestClaimAndOrphanChildren(t *testing.T) {
 
 	// Create the parent and declare the matching label selector.
 	parent := framework.UnstructuredCRD(parentCRD, "test-claim-orphan-children")
-	unstructured.SetNestedStringMap(parent.Object, matchingLabels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, matchingLabels)
 	if _, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}

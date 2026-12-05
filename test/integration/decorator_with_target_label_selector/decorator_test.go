@@ -65,7 +65,7 @@ func TestWithMatchingController(t *testing.T) {
 	f.CreateDecoratorController("dc-target", hook.URL, "", framework.CRDResourceRule(parentCRD), framework.CRDResourceRule(childCRD), controllerLabels)
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-dc-target-sync-webhook")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestWithNonMatchingController(t *testing.T) {
 	f.CreateDecoratorController("dc-target-f", hook.URL, "", framework.CRDResourceRule(parentCRD), framework.CRDResourceRule(childCRD), controllerLabels)
 
 	parent := framework.UnstructuredCRD(parentCRD, "test-dc-target-f-sync-webhook")
-	unstructured.SetNestedStringMap(parent.Object, labels, "spec", "selector", "matchLabels")
+	framework.SetMatchLabels(t, parent, labels)
 	_, err := parentClient.Namespace(ns).Create(context.TODO(), parent, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatal(err)

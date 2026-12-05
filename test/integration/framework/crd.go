@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"testing"
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -35,6 +36,19 @@ const (
 	// APIVersion is the group-version used for CRDs created as part of the test.
 	APIVersion = APIGroup + "/v1"
 )
+
+// SelectorLabel is the label key that the tests use in the selector of a
+// parent object.
+const SelectorLabel = "test"
+
+// SetMatchLabels sets spec.selector.matchLabels of obj. It stops the test if
+// the operation fails.
+func SetMatchLabels(t testing.TB, obj *unstructured.Unstructured, labels map[string]string) {
+	t.Helper()
+	if err := unstructured.SetNestedStringMap(obj.Object, labels, "spec", "selector", "matchLabels"); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // CreateCRD generates a quick-and-dirty CRD for use in tests,
 // and installs it in the test environment's API server.

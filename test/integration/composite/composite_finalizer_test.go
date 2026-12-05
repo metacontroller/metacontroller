@@ -72,7 +72,7 @@ func TestFinalizerCleanup_whenControllerIsDeleted_removesParentFinalizers(t *tes
 		ParentFinalizer: "metacontroller.io/compositecontroller-" + name,
 		Namespace:       ns,
 		ParentClient:    parentClient,
-		Parents:         newFinalizerCleanupParents(parentCRD, ns, parentCount),
+		Parents:         newFinalizerCleanupParents(t, parentCRD, ns, parentCount),
 	})
 }
 
@@ -103,7 +103,7 @@ func TestFinalizerCleanup_whenControllerIsNotInOperation_removesParentFinalizers
 		ParentFinalizer: "metacontroller.io/compositecontroller-" + name,
 		Namespace:       ns,
 		ParentClient:    parentClient,
-		Parents:         newFinalizerCleanupParents(parentCRD, ns, 1),
+		Parents:         newFinalizerCleanupParents(t, parentCRD, ns, 1),
 	})
 }
 
@@ -130,11 +130,11 @@ func TestFinalizerCleanup_whenParentAPIDoesNotExist_deletesController(t *testing
 	})
 }
 
-func newFinalizerCleanupParents(parentCRD *apiextensions.CustomResourceDefinition, ns string, count int) []*unstructured.Unstructured {
+func newFinalizerCleanupParents(t *testing.T, parentCRD *apiextensions.CustomResourceDefinition, ns string, count int) []*unstructured.Unstructured {
 	parents := make([]*unstructured.Unstructured, 0, count)
 	for i := 0; i < count; i++ {
 		parent := framework.UnstructuredCRD(parentCRD, fmt.Sprintf("parent-%d", i))
-		unstructured.SetNestedStringMap(parent.Object, map[string]string{"test": ns}, "spec", "selector", "matchLabels")
+		framework.SetMatchLabels(t, parent, map[string]string{framework.SelectorLabel: ns})
 		parents = append(parents, parent)
 	}
 	return parents

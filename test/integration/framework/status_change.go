@@ -110,7 +110,7 @@ func (f *Fixture) RunChildStatusChange(tc ChildStatusChangeCase) {
 
 	// The composite controller claims only the children that match the
 	// selector of the parent.
-	selector := map[string]string{"test": tc.Namespace}
+	selector := map[string]string{SelectorLabel: tc.Namespace}
 	seen := &observations{}
 	hook := f.ServeWebhook(func(body []byte) ([]byte, error) {
 		request := map[string]interface{}{}
@@ -136,7 +136,7 @@ func (f *Fixture) RunChildStatusChange(tc ChildStatusChangeCase) {
 	})
 
 	parent := UnstructuredCRD(parentCRD, "parent")
-	unstructured.SetNestedStringMap(parent.Object, selector, "spec", "selector", "matchLabels")
+	SetMatchLabels(f.t, parent, selector)
 	if _, err := parentClient.Namespace(tc.Namespace).Create(context.TODO(), parent, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}

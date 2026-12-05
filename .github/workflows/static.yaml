@@ -20,7 +20,7 @@ jobs:
             ${{ runner.os }}-go-
       - uses: jdx/mise-action@v5
       - name: golangci-lint
-        run: golangci-lint run --timeout 10m ./...
+        run: make lint
   jactionlint:
     runs-on: ubuntu-latest
     permissions:

@@ -57,7 +57,7 @@ tool at the version in `.mise.toml`.
 make build             # goreleaser snapshot build -> ./metacontroller (runs generated_files first)
 make unit-test         # gotestsum -race + coverage; root module without test/integration and examples
 make integration-test  # suites in test/integration; -timeout 5m -parallel 1
-make lint              # golangci-lint run --timeout 10m ./...
+make lint              # golangci-lint run --timeout 10m ./... in both Go modules
 make generated_files   # deepcopy + clientset + lister + informer
 make generate_crds     # controller-gen -> manifests/production + deploy/helm crds/
 make image             # docker build localhost/metacontroller:dev
