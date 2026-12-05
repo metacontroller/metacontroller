@@ -656,6 +656,7 @@ func (pc *parentController) syncParentObject(ctx context.Context, parent *unstru
 		return nil
 	}
 	desiredChildren := commonv2.MakeUniformObjectMap(parent, syncResult.Children)
+	pc.warnInvalidChildren(parent, desiredChildren)
 
 	// Enqueue a delayed resync, if requested.
 	if syncResult.ResyncAfterSeconds > 0 {

@@ -19,6 +19,56 @@ we have following restrictions between objects:
 | Cluster      | - Cluster <br> - Namespaced (any namespace) | - Cluster <br> - Namespaced (any namespace) |
 | Namespaced      |  - Namespaced (the same namespace as parent)     | - Cluster (requires hook v2) <br> - Namespaced (any namespace, requires hook v2) |
 
+### Invalid children
+
+An invalid child is a desired child from the sync hook that breaks one of
+these rules:
+
+- The controller spec declares the resource of the child, with the same
+  `apiVersion`. For a CompositeController, the list is `childResources`. For a
+  DecoratorController, the list is `attachments`.
+- The scope of the child agrees with the table above. A child of a namespaced
+  parent is namespaced and is in the namespace of the parent.
+- A cluster-scoped child has no namespace.
+- A namespaced child of a cluster-scoped parent has a namespace.
+
+Metacontroller cannot manage invalid children correctly. These are the
+known problems:
+
+- Metacontroller does not see a child in another namespace.
+- The Kubernetes garbage collector can delete a child in another namespace.
+  Then the next sync creates the child again.
+- Metacontroller creates a child of an undeclared resource one time. After
+  that, Metacontroller does not update or delete the child.
+
+When a sync has invalid children, Metacontroller records two `Warning`
+events with the reason `InvalidChild`:
+
+- One event on the parent.
+- One event on the CompositeController or DecoratorController. This event
+  also gives the parent.
+
+Each event gives the number of invalid children. It also gives the first
+five invalid children and the broken rule for each child. Metacontroller
+records one event for each object and each sync. The event recorder limits
+the number of events for each object. Use the flags `--events-qps` and
+`--events-burst` to change the limits.
+
+The event recorder puts the events of a cluster-scoped object in the
+namespace `default`.
+
+Metacontroller also writes one log entry for each sync at verbosity level 4.
+The log entry gives the identity of the parent and the list of invalid
+children. It does not contain the parent object.
+
+At this time, Metacontroller still applies an invalid child.
+**A future version of Metacontroller will not apply invalid children.**
+Find the `InvalidChild` events and correct your hooks before that change:
+
+```shell
+kubectl get events --all-namespaces --field-selector reason=InvalidChild
+```
+
 
 ## Lambda Hooks
 
