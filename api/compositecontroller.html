@@ -295,6 +295,13 @@ that your controller creates on behalf of each parent.</p>
 <tr><td><a href="#child-update-strategy"><code>updateStrategy</code></a></td><td>An optional field that specifies how to update children when they already exist but don't match your desired state. <strong>If no update strategy is specified, children of that type will never be updated if they already exist.</strong></td></tr>
 <tr><td><a href="#ignore-child-status-changes"><code>ignoreStatusChanges</code></a></td><td>An optional field. If it is <code>true</code>, a change of only the <code>status</code> of a child of this type does not start a sync. This field is not the same as <code>ignoreStatusChanges</code> of the parent resource.</td></tr>
 </tbody></table>
+<p>The sync hook must return only objects of the resources in this list.
+A child must also obey the scope rules.
+Metacontroller records <code>Warning</code> events when a child breaks a rule.
+The event reason is <code>InvalidChild</code>.
+Metacontroller records one event on the parent and one event on the CompositeController.
+A future version of Metacontroller will not apply such objects.
+See <a href="../guide/best-practices.html#invalid-children">Invalid children</a>.</p>
 <h3 id="ignore-child-status-changes"><a class="header" href="#ignore-child-status-changes">Ignore Child Status Changes</a></h3>
 <p>Each update of a child object starts a sync of its parent. This also
 occurs when only the <code>status</code> of the child changes. Some controllers write the

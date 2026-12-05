@@ -155,6 +155,7 @@
 <li><a href="#constraints">Constraints</a>
 <ul>
 <li><a href="#objects-relationship">Objects relationship</a></li>
+<li><a href="#invalid-children">Invalid children</a></li>
 </ul>
 </li>
 <li><a href="#lambda-hooks">Lambda Hooks</a>
@@ -177,6 +178,49 @@ we have following restrictions between objects:</p>
 <tr><td>Cluster</td><td>- Cluster <br> - Namespaced (any namespace)</td><td>- Cluster <br> - Namespaced (any namespace)</td></tr>
 <tr><td>Namespaced</td><td>- Namespaced (the same namespace as parent)</td><td>- Cluster (requires hook v2) <br> - Namespaced (any namespace, requires hook v2)</td></tr>
 </tbody></table>
+<h3 id="invalid-children"><a class="header" href="#invalid-children">Invalid children</a></h3>
+<p>An invalid child is a desired child from the sync hook that breaks one of
+these rules:</p>
+<ul>
+<li>The controller spec declares the resource of the child, with the same
+<code>apiVersion</code>. For a CompositeController, the list is <code>childResources</code>. For a
+DecoratorController, the list is <code>attachments</code>.</li>
+<li>The scope of the child agrees with the table above. A child of a namespaced
+parent is namespaced and is in the namespace of the parent.</li>
+<li>A cluster-scoped child has no namespace.</li>
+<li>A namespaced child of a cluster-scoped parent has a namespace.</li>
+</ul>
+<p>Metacontroller cannot manage invalid children correctly. These are the
+known problems:</p>
+<ul>
+<li>Metacontroller does not see a child in another namespace.</li>
+<li>The Kubernetes garbage collector can delete a child in another namespace.
+Then the next sync creates the child again.</li>
+<li>Metacontroller creates a child of an undeclared resource one time. After
+that, Metacontroller does not update or delete the child.</li>
+</ul>
+<p>When a sync has invalid children, Metacontroller records two <code>Warning</code>
+events with the reason <code>InvalidChild</code>:</p>
+<ul>
+<li>One event on the parent.</li>
+<li>One event on the CompositeController or DecoratorController. This event
+also gives the parent.</li>
+</ul>
+<p>Each event gives the number of invalid children. It also gives the first
+five invalid children and the broken rule for each child. Metacontroller
+records one event for each object and each sync. The event recorder limits
+the number of events for each object. Use the flags <code>--events-qps</code> and
+<code>--events-burst</code> to change the limits.</p>
+<p>The event recorder puts the events of a cluster-scoped object in the
+namespace <code>default</code>.</p>
+<p>Metacontroller also writes one log entry for each sync at verbosity level 4.
+The log entry gives the identity of the parent and the list of invalid
+children. It does not contain the parent object.</p>
+<p>At this time, Metacontroller still applies an invalid child.
+<strong>A future version of Metacontroller will not apply invalid children.</strong>
+Find the <code>InvalidChild</code> events and correct your hooks before that change:</p>
+<pre><code class="language-shell">kubectl get events --all-namespaces --field-selector reason=InvalidChild
+</code></pre>
 <h2 id="lambda-hooks"><a class="header" href="#lambda-hooks">Lambda Hooks</a></h2>
 <h3 id="apply-semantics"><a class="header" href="#apply-semantics">Apply Semantics</a></h3>
 <p>Because Metacontroller uses <a href="../api/apply.html">apply semantics</a>, you don't have to

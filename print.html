@@ -1448,6 +1448,7 @@ kubectl delete ns hello
 <li><a href="guide/best-practices.html#constraints">Constraints</a>
 <ul>
 <li><a href="guide/best-practices.html#objects-relationship">Objects relationship</a></li>
+<li><a href="guide/best-practices.html#invalid-children">Invalid children</a></li>
 </ul>
 </li>
 <li><a href="guide/best-practices.html#lambda-hooks">Lambda Hooks</a>
@@ -1470,6 +1471,49 @@ we have following restrictions between objects:</p>
 <tr><td>Cluster</td><td>- Cluster <br> - Namespaced (any namespace)</td><td>- Cluster <br> - Namespaced (any namespace)</td></tr>
 <tr><td>Namespaced</td><td>- Namespaced (the same namespace as parent)</td><td>- Cluster (requires hook v2) <br> - Namespaced (any namespace, requires hook v2)</td></tr>
 </tbody></table>
+<h3 id="invalid-children"><a class="header" href="#invalid-children">Invalid children</a></h3>
+<p>An invalid child is a desired child from the sync hook that breaks one of
+these rules:</p>
+<ul>
+<li>The controller spec declares the resource of the child, with the same
+<code>apiVersion</code>. For a CompositeController, the list is <code>childResources</code>. For a
+DecoratorController, the list is <code>attachments</code>.</li>
+<li>The scope of the child agrees with the table above. A child of a namespaced
+parent is namespaced and is in the namespace of the parent.</li>
+<li>A cluster-scoped child has no namespace.</li>
+<li>A namespaced child of a cluster-scoped parent has a namespace.</li>
+</ul>
+<p>Metacontroller cannot manage invalid children correctly. These are the
+known problems:</p>
+<ul>
+<li>Metacontroller does not see a child in another namespace.</li>
+<li>The Kubernetes garbage collector can delete a child in another namespace.
+Then the next sync creates the child again.</li>
+<li>Metacontroller creates a child of an undeclared resource one time. After
+that, Metacontroller does not update or delete the child.</li>
+</ul>
+<p>When a sync has invalid children, Metacontroller records two <code>Warning</code>
+events with the reason <code>InvalidChild</code>:</p>
+<ul>
+<li>One event on the parent.</li>
+<li>One event on the CompositeController or DecoratorController. This event
+also gives the parent.</li>
+</ul>
+<p>Each event gives the number of invalid children. It also gives the first
+five invalid children and the broken rule for each child. Metacontroller
+records one event for each object and each sync. The event recorder limits
+the number of events for each object. Use the flags <code>--events-qps</code> and
+<code>--events-burst</code> to change the limits.</p>
+<p>The event recorder puts the events of a cluster-scoped object in the
+namespace <code>default</code>.</p>
+<p>Metacontroller also writes one log entry for each sync at verbosity level 4.
+The log entry gives the identity of the parent and the list of invalid
+children. It does not contain the parent object.</p>
+<p>At this time, Metacontroller still applies an invalid child.
+<strong>A future version of Metacontroller will not apply invalid children.</strong>
+Find the <code>InvalidChild</code> events and correct your hooks before that change:</p>
+<pre><code class="language-shell">kubectl get events --all-namespaces --field-selector reason=InvalidChild
+</code></pre>
 <h2 id="lambda-hooks"><a class="header" href="#lambda-hooks">Lambda Hooks</a></h2>
 <h3 id="apply-semantics"><a class="header" href="#apply-semantics">Apply Semantics</a></h3>
 <p>Because Metacontroller uses <a href="guide/../api/apply.html">apply semantics</a>, you don't have to
@@ -2130,6 +2174,13 @@ that your controller creates on behalf of each parent.</p>
 <tr><td><a href="api/compositecontroller.html#child-update-strategy"><code>updateStrategy</code></a></td><td>An optional field that specifies how to update children when they already exist but don't match your desired state. <strong>If no update strategy is specified, children of that type will never be updated if they already exist.</strong></td></tr>
 <tr><td><a href="api/compositecontroller.html#ignore-child-status-changes"><code>ignoreStatusChanges</code></a></td><td>An optional field. If it is <code>true</code>, a change of only the <code>status</code> of a child of this type does not start a sync. This field is not the same as <code>ignoreStatusChanges</code> of the parent resource.</td></tr>
 </tbody></table>
+<p>The sync hook must return only objects of the resources in this list.
+A child must also obey the scope rules.
+Metacontroller records <code>Warning</code> events when a child breaks a rule.
+The event reason is <code>InvalidChild</code>.
+Metacontroller records one event on the parent and one event on the CompositeController.
+A future version of Metacontroller will not apply such objects.
+See <a href="api/../guide/best-practices.html#invalid-children">Invalid children</a>.</p>
 <h3 id="ignore-child-status-changes"><a class="header" href="#ignore-child-status-changes">Ignore Child Status Changes</a></h3>
 <p>Each update of a child object starts a sync of its parent. This also
 occurs when only the <code>status</code> of the child changes. Some controllers write the
@@ -2923,6 +2974,13 @@ if the target object is deleted.</p>
 <tr><td><a href="api/decoratorcontroller.html#attachment-update-strategy"><code>updateStrategy</code></a></td><td>An optional field that specifies how to update attachments when they already exist but don't match your desired state. <strong>If no update strategy is specified, attachments of that type will never be updated if they already exist.</strong></td></tr>
 <tr><td><a href="api/decoratorcontroller.html#ignore-attachment-status-changes"><code>ignoreStatusChanges</code></a></td><td>An optional field. If it is <code>true</code>, a change of only the <code>status</code> of an attachment of this type does not start a sync. This field is not the same as <code>ignoreStatusChanges</code> of a resource in <code>resources</code>.</td></tr>
 </tbody></table>
+<p>The sync hook must return only objects of the resources in this list.
+An attachment must also obey the scope rules.
+Metacontroller records <code>Warning</code> events when an attachment breaks a rule.
+The event reason is <code>InvalidChild</code>.
+Metacontroller records one event on the parent and one event on the DecoratorController.
+A future version of Metacontroller will not apply such objects.
+See <a href="api/../guide/best-practices.html#invalid-children">Invalid children</a>.</p>
 <h3 id="ignore-attachment-status-changes"><a class="header" href="#ignore-attachment-status-changes">Ignore Attachment Status Changes</a></h3>
 <p>Each update of an attachment object starts a sync of its target object. This also
 occurs when only the <code>status</code> of the attachment changes. Some controllers write the
