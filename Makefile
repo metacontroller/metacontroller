@@ -10,7 +10,7 @@ export GO111MODULE=on
 export GOTESTSUM_FORMAT=pkgname
 
 # This is the Kubernetes version of the envtest binaries (etcd and kube-apiserver) for the integration tests.
-ENVTEST_K8S_VERSION ?= 1.35.0
+ENVTEST_K8S_VERSION ?= 1.37.0
 ENVTEST_BIN_DIR := $(PWD)/test/integration/hack/bin
 
 PKGS = $(shell go list ./... | grep -v '/test/integration/\|/examples/')
