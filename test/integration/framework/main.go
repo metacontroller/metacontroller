@@ -24,16 +24,15 @@ import (
 	"fmt"
 	"io"
 	"metacontroller/pkg/logging"
-	"net"
 	"os"
 	"path"
-	"strconv"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/wait"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -155,11 +154,9 @@ func testMain(tests func() int, configuration options.Configuration) error {
 	// metacontroller StatefulSet will not actually run anything.
 	// Instead, we start the Metacontroller server locally inside the test binary,
 	// since that's part of the code under test.
-	port, err := getAvailablePort()
-	if err != nil {
-		return fmt.Errorf("cannot find a port: %v", err)
-	}
-	configuration.MetricsEndpoint = ":" + strconv.Itoa(port)
+	// The tests do not read metrics. The value "0" disables the metrics
+	// server. Thus the server does not need a free port.
+	configuration.MetricsEndpoint = "0"
 	configuration.RestConfig = ApiserverConfig()
 	// Envtest sets high client limits (QPS 1000, Burst 2000) on its config.
 	// Use the production defaults of the --client-go-qps and --client-go-burst
@@ -203,6 +200,12 @@ func testMain(tests func() int, configuration options.Configuration) error {
 	resourceMap = dynamicdiscovery.NewResourceMap(discoveryClient)
 	// The refresh stops when the test context is cancelled.
 	resourceMap.Start(ctx, 500*time.Millisecond)
+	// The first refresh runs in a goroutine. Wait for it, so that the first
+	// test does not start with an empty resource map.
+	if err := wait.PollUntilContextTimeout(ctx, 100*time.Millisecond, 30*time.Second, true,
+		func(context.Context) (bool, error) { return resourceMap.HasSynced(), nil }); err != nil {
+		return fmt.Errorf("discovery did not sync: %w", err)
+	}
 
 	// Now actually run the tests.
 	if exitCode := tests(); exitCode != 0 {
@@ -243,16 +246,4 @@ func createFromManifest(ctx context.Context, c client.Client, manifestPath strin
 			return fmt.Errorf("cannot create %s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
 	}
-}
-
-// getAvailablePort returns a TCP port that is available for binding.
-func getAvailablePort() (int, error) {
-	l, err := net.Listen("tcp", ":0")
-	if err != nil {
-		return 0, fmt.Errorf("could not bind to a port: %v", err)
-	}
-	// Another process can bind this port before we use it.
-	// This is possible but not likely.
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port, nil
 }
