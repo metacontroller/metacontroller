@@ -508,36 +508,45 @@ The grace period is the time that Kubernetes gives an object to shut down
 before Kubernetes removes the object.
 It has the same meaning as `kubectl delete --grace-period`.
 
-* The value is an integer number of seconds. It is not a float like
-  `resyncAfterSeconds`.
+* The value is an integer number of seconds.
+  It is not a float like `resyncAfterSeconds`.
 * If you do not set the value, Metacontroller uses the default grace period of
-  each object. For a Pod, this is `terminationGracePeriodSeconds`.
-* A negative value is not valid. The sync fails with an error, and
+  each object.
+  For a Pod, this is `terminationGracePeriodSeconds`.
+* A negative value is not valid.
+  The sync fails with an error.
   Metacontroller does not use any part of the response.
 * The value applies to all children that this response deletes.
   To use a different value for each child, delete the children in more than one
-  response. For example, return `gracePeriodSeconds: 0` and
-  `resyncAfterSeconds: 1` first, and then return a different value.
-  Delete the children with the shortest grace period first. A shorter value in
-  a later response also applies to the children that an earlier response
-  deleted.
+  response.
+  For example, return `gracePeriodSeconds: 0` and `resyncAfterSeconds: 1`
+  first.
+  Then return a different value.
+  Delete the children with the shortest grace period first.
 * The value also applies to children that are already terminating and that are
-  not in the response. If the value is shorter than the current grace period
-  of the child, Metacontroller deletes the child again with the shorter value.
-  A longer value has no effect. For example, response A deletes Pod X with
-  the default of 30 seconds. Then response B deletes Pod Y with
-  `gracePeriodSeconds: 0`. Metacontroller then also deletes Pod X at once.
-* During a rolling update (the update methods `RollingRecreate` and
-  `RollingInPlace`, see [Child Update Methods](#child-update-methods)),
-  Metacontroller uses only the value from the sync hook call for the latest
+  not in the response.
+  If the value is shorter than the current grace period of the child,
+  Metacontroller deletes the child again with the shorter value.
+  A longer value has no effect.
+  For example, response A deletes Pod X with the default of 30 seconds.
+  Then response B deletes Pod Y with `gracePeriodSeconds: 0`.
+  Metacontroller then also deletes Pod X at once.
+* During a rolling update, Metacontroller uses only the value from the latest
   parent revision.
+  The update methods `RollingRecreate` and `RollingInPlace` do a rolling
+  update.
+  See [Child Update Methods](#child-update-methods).
+* The update methods `Recreate` and `RollingRecreate` do not use the value.
+  When these methods replace a child, Metacontroller deletes the child with
+  its default grace period.
 * The value has no effect when Kubernetes garbage collection deletes the
-  children. This occurs when you delete the parent object and the controller
-  has no `finalize` hook.
+  children.
+  This occurs when you delete the parent object and the controller has no
+  `finalize` hook.
 
 **Warning:** For a Pod, `gracePeriodSeconds: 0` is a force delete.
-The API server removes the Pod object at once, but the containers can continue
-to run on the node for a short time.
+The API server removes the Pod object at once.
+The containers can continue to run on the node for a short time.
 This also applies to Pods that are already terminating.
 Do not use `0` for Pods that must not run as more than one copy at the same
 time, for example the Pods of a StatefulSet.

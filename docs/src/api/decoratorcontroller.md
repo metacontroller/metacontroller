@@ -421,32 +421,40 @@ The grace period is the time that Kubernetes gives an object to shut down
 before Kubernetes removes the object.
 It has the same meaning as `kubectl delete --grace-period`.
 
-* The value is an integer number of seconds. It is not a float like
-  `resyncAfterSeconds`.
+* The value is an integer number of seconds.
+  It is not a float like `resyncAfterSeconds`.
 * If you do not set the value, Metacontroller uses the default grace period of
-  each object. For a Pod, this is `terminationGracePeriodSeconds`.
-* A negative value is not valid. The sync fails with an error, and
+  each object.
+  For a Pod, this is `terminationGracePeriodSeconds`.
+* A negative value is not valid.
+  The sync fails with an error.
   Metacontroller does not use any part of the response.
 * The value applies to all attachments that this response deletes.
   To use a different value for each attachment, delete the attachments in
-  more than one response. For example, return `gracePeriodSeconds: 0` and
-  `resyncAfterSeconds: 1` first, and then return a different value.
-  Delete the attachments with the shortest grace period first. A shorter
-  value in a later response also applies to the attachments that an earlier
-  response deleted.
-* The value also applies to attachments that are already terminating and that
-  are not in the response. If the value is shorter than the current grace
-  period of the attachment, Metacontroller deletes the attachment again with
-  the shorter value. A longer value has no effect. For example, response A
-  deletes Pod X with the default of 30 seconds. Then response B deletes Pod Y
-  with `gracePeriodSeconds: 0`. Metacontroller then also deletes Pod X at once.
+  more than one response.
+  For example, return `gracePeriodSeconds: 0` and `resyncAfterSeconds: 1`
+  first.
+  Then return a different value.
+  Delete the attachments with the shortest grace period first.
+* The value also applies to attachments that are already terminating and
+  that are not in the response.
+  If the value is shorter than the current grace period of the attachment,
+  Metacontroller deletes the attachment again with the shorter value.
+  A longer value has no effect.
+  For example, response A deletes Pod X with the default of 30 seconds.
+  Then response B deletes Pod Y with `gracePeriodSeconds: 0`.
+  Metacontroller then also deletes Pod X at once.
+* The update method `Recreate` does not use the value.
+  When this method replaces an attachment, Metacontroller deletes the
+  attachment with its default grace period.
 * The value has no effect when Kubernetes garbage collection deletes the
-  attachments. This occurs when you delete the parent object and the controller
-  has no `finalize` hook.
+  attachments.
+  This occurs when you delete the parent object and the controller has no
+  `finalize` hook.
 
 **Warning:** For a Pod, `gracePeriodSeconds: 0` is a force delete.
-The API server removes the Pod object at once, but the containers can continue
-to run on the node for a short time.
+The API server removes the Pod object at once.
+The containers can continue to run on the node for a short time.
 This also applies to Pods that are already terminating.
 Do not use `0` for Pods that must not run as more than one copy at the same
 time, for example the Pods of a StatefulSet.
