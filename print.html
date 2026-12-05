@@ -2361,6 +2361,7 @@ children state according to fresh view of related objects.</p>
 <tr><td><code>status</code></td><td>A JSON object that will completely replace the <code>status</code> field within the parent object.</td></tr>
 <tr><td><code>children</code></td><td>A list of JSON objects representing all the desired children for this parent object.</td></tr>
 <tr><td><code>resyncAfterSeconds</code></td><td>Set the delay (in seconds, as a float) before an optional, one-time, per-object resync.</td></tr>
+<tr><td><code>gracePeriodSeconds</code></td><td>Optional. The grace period (in seconds, as an integer) for each child that Metacontroller deletes. See <a href="api/compositecontroller.html#grace-period-for-deleted-children">Grace period for deleted children</a>.</td></tr>
 </tbody></table>
 <p>What you put in <code>status</code> is up to you, but usually it's best to follow
 conventions established by controllers like Deployment.
@@ -2398,6 +2399,55 @@ different delays (or omit the request) depending on the state of each object.</p
 <p>Note that your webhook handler must return a response with a status code of <code>200</code>
 to be considered successful. Metacontroller will wait for a response for up to the
 amount defined in the <a href="api/./hook.html#webhook">Webhook spec</a>.</p>
+<h5 id="grace-period-for-deleted-children"><a class="header" href="#grace-period-for-deleted-children">Grace period for deleted children</a></h5>
+<p>You can optionally set <code>gracePeriodSeconds</code> to change the grace period that
+Metacontroller uses when it deletes children.
+The grace period is the time that Kubernetes gives an object to shut down
+before Kubernetes removes the object.
+It has the same meaning as <code>kubectl delete --grace-period</code>.</p>
+<ul>
+<li>The value is an integer number of seconds.
+It is not a float like <code>resyncAfterSeconds</code>.</li>
+<li>If you do not set the value, Metacontroller uses the default grace period of
+each object.
+For a Pod, this is <code>terminationGracePeriodSeconds</code>.</li>
+<li>A negative value is not valid.
+The sync fails with an error.
+Metacontroller does not use any part of the response.</li>
+<li>The value applies to all children that this response deletes.
+To use a different value for each child, delete the children in more than one
+response.
+For example, return <code>gracePeriodSeconds: 0</code> and <code>resyncAfterSeconds: 1</code>
+first.
+Then return a different value.
+Delete the children with the shortest grace period first.</li>
+<li>The value also applies to children that are already terminating and that are
+not in the response.
+If the value is shorter than the current grace period of the child,
+Metacontroller deletes the child again with the shorter value.
+A longer value has no effect.
+For example, response A deletes Pod X with the default of 30 seconds.
+Then response B deletes Pod Y with <code>gracePeriodSeconds: 0</code>.
+Metacontroller then also deletes Pod X at once.</li>
+<li>During a rolling update, Metacontroller uses only the value from the latest
+parent revision.
+The update methods <code>RollingRecreate</code> and <code>RollingInPlace</code> do a rolling
+update.
+See <a href="api/compositecontroller.html#child-update-methods">Child Update Methods</a>.</li>
+<li>The update methods <code>Recreate</code> and <code>RollingRecreate</code> do not use the value.
+When these methods replace a child, Metacontroller deletes the child with
+its default grace period.</li>
+<li>The value has no effect when Kubernetes garbage collection deletes the
+children.
+This occurs when you delete the parent object and the controller has no
+<code>finalize</code> hook.</li>
+</ul>
+<p><strong>Warning:</strong> For a Pod, <code>gracePeriodSeconds: 0</code> is a force delete.
+The API server removes the Pod object at once.
+The containers can continue to run on the node for a short time.
+This also applies to Pods that are already terminating.
+Do not use <code>0</code> for Pods that must not run as more than one copy at the same
+time, for example the Pods of a StatefulSet.</p>
 <h3 id="finalize-hook"><a class="header" href="#finalize-hook">Finalize Hook</a></h3>
 <p>If the <code>finalize</code> hook is defined, Metacontroller will add a finalizer to the
 parent object, which will prevent it from being deleted until your hook has had
@@ -2641,6 +2691,12 @@ Instead, you should wait until the <em>observed</em> state matches what you want
 you can return a successful response (HTTP code 200) with <code>finalized: false</code>,
 and Metacontroller will call your hook again automatically if anything changes
 in the observed state.</p>
+<p>If the parent is pending deletion and you use <code>gracePeriodSeconds</code> in the
+<code>finalize</code> hook, return <code>finalized: false</code> until the children are gone.
+In a response with <code>finalized: true</code> for a parent that is pending deletion,
+Metacontroller removes its finalizer and does not delete children.
+Kubernetes garbage collection then deletes the children with their default
+grace period.</p>
 <p>If the only thing you're still waiting for is a state change in an external
 system, and you don't need to assert any new desired state for your children,
 returning success from the <code>finalize</code> hook may mean that Metacontroller doesn't
@@ -3037,6 +3093,7 @@ children state according to fresh view of related objects.</p>
 <tr><td><code>status</code></td><td>A JSON object that will completely replace the <code>status</code> field within the target object. Leave unspecified or <code>null</code> to avoid changing <code>status</code>.</td></tr>
 <tr><td><code>attachments</code></td><td>A list of JSON objects representing all the desired attachments for this target object.</td></tr>
 <tr><td><code>resyncAfterSeconds</code></td><td>Set the delay (in seconds, as a float) before an optional, one-time, per-object resync.</td></tr>
+<tr><td><code>gracePeriodSeconds</code></td><td>Optional. The grace period (in seconds, as an integer) for each attachment that Metacontroller deletes. See <a href="api/decoratorcontroller.html#grace-period-for-deleted-attachments">Grace period for deleted attachments</a>.</td></tr>
 </tbody></table>
 <p>By convention, the controller for a given resource should not
 modify its own spec, so your decorator can't mutate the target's spec.</p>
@@ -3075,6 +3132,50 @@ different delays (or omit the request) depending on the state of each object.</p
 <p>Note that your webhook handler must return a response with a status code of <code>200</code>
 to be considered successful. Metacontroller will wait for a response for up to the
 amount defined in the <a href="api/./hook.html#webhook">Webhook spec</a>.</p>
+<h5 id="grace-period-for-deleted-attachments"><a class="header" href="#grace-period-for-deleted-attachments">Grace period for deleted attachments</a></h5>
+<p>You can optionally set <code>gracePeriodSeconds</code> to change the grace period that
+Metacontroller uses when it deletes attachments.
+The grace period is the time that Kubernetes gives an object to shut down
+before Kubernetes removes the object.
+It has the same meaning as <code>kubectl delete --grace-period</code>.</p>
+<ul>
+<li>The value is an integer number of seconds.
+It is not a float like <code>resyncAfterSeconds</code>.</li>
+<li>If you do not set the value, Metacontroller uses the default grace period of
+each object.
+For a Pod, this is <code>terminationGracePeriodSeconds</code>.</li>
+<li>A negative value is not valid.
+The sync fails with an error.
+Metacontroller does not use any part of the response.</li>
+<li>The value applies to all attachments that this response deletes.
+To use a different value for each attachment, delete the attachments in
+more than one response.
+For example, return <code>gracePeriodSeconds: 0</code> and <code>resyncAfterSeconds: 1</code>
+first.
+Then return a different value.
+Delete the attachments with the shortest grace period first.</li>
+<li>The value also applies to attachments that are already terminating and
+that are not in the response.
+If the value is shorter than the current grace period of the attachment,
+Metacontroller deletes the attachment again with the shorter value.
+A longer value has no effect.
+For example, response A deletes Pod X with the default of 30 seconds.
+Then response B deletes Pod Y with <code>gracePeriodSeconds: 0</code>.
+Metacontroller then also deletes Pod X at once.</li>
+<li>The update method <code>Recreate</code> does not use the value.
+When this method replaces an attachment, Metacontroller deletes the
+attachment with its default grace period.</li>
+<li>The value has no effect when Kubernetes garbage collection deletes the
+attachments.
+This occurs when you delete the parent object and the controller has no
+<code>finalize</code> hook.</li>
+</ul>
+<p><strong>Warning:</strong> For a Pod, <code>gracePeriodSeconds: 0</code> is a force delete.
+The API server removes the Pod object at once.
+The containers can continue to run on the node for a short time.
+This also applies to Pods that are already terminating.
+Do not use <code>0</code> for Pods that must not run as more than one copy at the same
+time, for example the Pods of a StatefulSet.</p>
 <h3 id="finalize-hook-1"><a class="header" href="#finalize-hook-1">Finalize Hook</a></h3>
 <p>If the <code>finalize</code> hook is defined, Metacontroller will add a finalizer to the
 parent object, which will prevent it from being deleted until your hook has had
@@ -3313,6 +3414,8 @@ the <code>finalizing</code> field since it will always be <code>true</code>.</p>
 <table><thead><tr><th>Field</th><th>Description</th></tr></thead><tbody>
 <tr><td><code>finalized</code></td><td>A boolean indicating whether you are done finalizing.</td></tr>
 </tbody></table>
+<p>If you set <code>gracePeriodSeconds</code>, Metacontroller also uses it for the
+attachments that a response with <code>finalized: true</code> deletes.</p>
 <p>To perform ordered teardown, you can generate attachments just like you would for
 <code>sync</code>, but omit some attachments from the desired state depending on the observed
 set of attachments that are left.
