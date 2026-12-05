@@ -150,6 +150,14 @@ Each entry in the `childResources` list has the following fields:
 | [`updateStrategy`](#child-update-strategy) | An optional field that specifies how to update children when they already exist but don't match your desired state. **If no update strategy is specified, children of that type will never be updated if they already exist.** |
 | [`ignoreStatusChanges`](#ignore-child-status-changes) | An optional field. If it is `true`, a change of only the `status` of a child of this type does not start a sync. This field is not the same as `ignoreStatusChanges` of the parent resource. |
 
+The sync hook must return only objects of the resources in this list.
+A child must also obey the scope rules.
+Metacontroller records `Warning` events when a child breaks a rule.
+The event reason is `InvalidChild`.
+Metacontroller records one event on the parent and one event on the CompositeController.
+A future version of Metacontroller will not apply such objects.
+See [Invalid children](../guide/best-practices.md#invalid-children).
+
 ### Ignore Child Status Changes
 
 Each update of a child object starts a sync of its parent. This also

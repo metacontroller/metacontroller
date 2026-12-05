@@ -36,6 +36,7 @@ Each kind has the same shape:
 | Cleanup when a controller object is deleted | `common/finalizer/cleanup.go`, `{composite,decorator}/controller_finalizer.go` | `ControllerCleaner.Finalize` removes the parent finalizer from all parents; `ControllerFinalizer` keeps the controller object until then |
 | Cleanup after a change of parent resources | `common/finalizer/cleanup_state.go`, the two `metacontroller.go` files | `RecordActiveParents` and `CleanupRetiredParents`. Read "PARENT FINALIZER CLEANUP". |
 | Diff and equality | `common/diff.go`, `common/equality.go` | shared update primitives; use them, do not write new ones |
+| Invalid desired children | `common/validate_children.go`, `{composite,decorator}/validate_children.go` | `FindInvalidChildren` and `WarnInvalidChildren`; record one `InvalidChild` event on the parent and one on the controller object for each sync; the children are still applied (issue 238) |
 
 ## PARENT FINALIZER CLEANUP
 This section applies to `common/finalizer/cleanup_state.go` and to the two

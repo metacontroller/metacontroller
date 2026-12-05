@@ -15,6 +15,8 @@ const (
 	ReasonStopping    string = "Stopping"
 	ReasonSyncError   string = "SyncError"
 	ReasonCreateError string = "CreateError"
+	// ReasonInvalidChild marks an event about a desired child that breaks a rule.
+	ReasonInvalidChild string = "InvalidChild"
 )
 
 func NewBroadcaster(config *rest.Config, options record.CorrelatorOptions) (record.EventBroadcaster, error) {

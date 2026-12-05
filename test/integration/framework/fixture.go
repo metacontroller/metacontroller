@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -170,4 +171,30 @@ func (f *Fixture) WaitForSyncError(namespace string) error {
 		}
 		return false, nil
 	})
+}
+
+// WaitForEvent waits until an event with the given reason appears in the
+// given namespace, and the event message contains each given text.
+func (f *Fixture) WaitForEvent(namespace, reason string, texts ...string) error {
+	return f.Wait(func() (bool, error) {
+		events, err := f.kubernetes.CoreV1().Events(namespace).List(context.TODO(), metav1.ListOptions{})
+		if err != nil {
+			return false, err
+		}
+		for _, e := range events.Items {
+			if e.Reason == reason && containsAll(e.Message, texts) {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+}
+
+func containsAll(message string, texts []string) bool {
+	for _, text := range texts {
+		if !strings.Contains(message, text) {
+			return false
+		}
+	}
+	return true
 }

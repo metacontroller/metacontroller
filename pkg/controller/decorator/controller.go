@@ -657,6 +657,7 @@ func (c *decoratorController) syncParentObject(ctx context.Context, parent *unst
 		return err
 	}
 	desiredChildren := commonv2.MakeUniformObjectMap(parent, syncResult.Attachments)
+	c.warnInvalidChildren(parent, desiredChildren)
 
 	// Enqueue a delayed resync, if requested.
 	if syncResult.ResyncAfterSeconds > 0 {
