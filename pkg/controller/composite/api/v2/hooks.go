@@ -44,6 +44,10 @@ type CompositeHookResponse struct {
 
 	ResyncAfterSeconds float64 `json:"resyncAfterSeconds"`
 
+	// GracePeriodSeconds is the grace period for each child that this response
+	// deletes. Nil means the default grace period of the object.
+	GracePeriodSeconds *int64 `json:"gracePeriodSeconds,omitempty"`
+
 	// Finalized is only used by the finalize hook.
 	Finalized bool `json:"finalized"`
 }

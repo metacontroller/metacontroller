@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+	controllercommon "metacontroller/pkg/controller/common"
 	"metacontroller/pkg/controller/common/api"
 	"metacontroller/pkg/controller/composite/api/common"
 	v1 "metacontroller/pkg/controller/composite/api/v1"
@@ -128,6 +129,10 @@ func (pc *parentController) executeHook(
 		}
 	}
 
+	if err := controllercommon.ValidateGracePeriodSeconds(v1Response.GracePeriodSeconds); err != nil {
+		return nil, fmt.Errorf("%s hook failed (version=%s): %w", hookInfo.hookType, hookInfo.version, err)
+	}
+
 	pc.applyNamespaceDefaults(v1Response.Children, parent)
 	return v1Response, nil
 }
@@ -146,6 +151,7 @@ func (pc *parentController) convertV2ToV1Response(v2Response v2.CompositeHookRes
 		Status:             v2Response.Status,
 		Children:           v2Response.Children,
 		ResyncAfterSeconds: v2Response.ResyncAfterSeconds,
+		GracePeriodSeconds: v2Response.GracePeriodSeconds,
 		Finalized:          v2Response.Finalized,
 	}
 }

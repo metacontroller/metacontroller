@@ -762,7 +762,7 @@ func (c *decoratorController) syncParentObject(ctx context.Context, parent *unst
 	var manageErr error
 	if parent.GetDeletionTimestamp() == nil || c.finalizer.ShouldFinalize(parent) {
 		// Reconcile children.
-		if err := common.ManageChildren(ctx, c.dynClient, c.updateStrategy, parent, observedChildren, desiredChildren, c.ssaOptions); err != nil {
+		if err := common.ManageChildren(ctx, c.dynClient, c.updateStrategy, parent, observedChildren, desiredChildren, c.ssaOptions, syncResult.GracePeriodSeconds); err != nil {
 			manageErr = fmt.Errorf("can't reconcile children for %v %v/%v: %w", parent.GetKind(), parent.GetNamespace(), parent.GetName(), err)
 		}
 	}

@@ -198,7 +198,7 @@ func ManageChildren(
 	dynClient *dynamicclientset.Clientset,
 	updateStrategy ChildUpdateStrategy,
 	parent *unstructured.Unstructured,
-	observedChildren, desiredChildren api.ObjectMap, ssaOptions *ApplyOptions) error {
+	observedChildren, desiredChildren api.ObjectMap, ssaOptions *ApplyOptions, gracePeriodSeconds *int64) error {
 	// If some operations fail, keep trying others so, for example,
 	// we don't block recovery (create new Pod) on a failed delete.
 	var errs []error
@@ -222,7 +222,7 @@ func ManageChildren(
 			if desiredChildren != nil {
 				desiredObjects = desiredChildren.GetObjectsByGVK(gvk)
 			}
-			if err := deleteChildren(ctx, client, parent, objects, desiredObjects); err != nil {
+			if err := deleteChildren(ctx, client, parent, objects, desiredObjects, gracePeriodSeconds); err != nil {
 				errs = append(errs, err)
 				continue
 			}
@@ -258,29 +258,18 @@ func ManageChildren(
 	return utilerrors.NewAggregate(errs)
 }
 
-func deleteChildren(ctx context.Context, client *dynamicclientset.ResourceClient, parent *unstructured.Unstructured, observed, desired map[string]*unstructured.Unstructured) error {
+func deleteChildren(ctx context.Context, client *dynamicclientset.ResourceClient, parent *unstructured.Unstructured, observed, desired map[string]*unstructured.Unstructured, gracePeriodSeconds *int64) error {
 	var errs []error
 	for name, obj := range observed {
-		if obj.GetDeletionTimestamp() != nil {
-			// Skip objects that are already pending deletion.
-			continue
-		}
-
 		if desired == nil || desired[name] == nil {
 			// This observed object wasn't listed as desired.
-			logging.Logger.Info("Deleting child", "parent", parent, "child", obj)
-			uid := obj.GetUID()
-			// Explicitly request deletion propagation, which is what users expect,
-			// since some objects default to orphaning for backwards compatibility.
-			propagation := metav1.DeletePropagationBackground
-			err := client.Namespace(obj.GetNamespace()).Delete(
-				ctx,
-				obj.GetName(),
-				metav1.DeleteOptions{
-					Preconditions:     &metav1.Preconditions{UID: &uid},
-					PropagationPolicy: &propagation,
-				},
-			)
+			options, ok := removedChildDeleteOptions(obj, gracePeriodSeconds)
+			if !ok {
+				// Skip objects that are already pending deletion.
+				continue
+			}
+			logging.Logger.Info("Deleting child", "parent", parent, "child", obj, "gracePeriodSeconds", gracePeriodSeconds, "shortenDelete", obj.GetDeletionTimestamp() != nil)
+			err := client.Namespace(obj.GetNamespace()).Delete(ctx, obj.GetName(), options)
 			if err != nil {
 				if apierrors.IsNotFound(err) {
 					// Swallow the error since there's no point retrying if the child is gone.
@@ -573,17 +562,10 @@ func (h *baseApply) claimOwnership(op *ApplyOperation) {
 func (h *baseApply) childUpdateRecreate(ctx context.Context, op *ApplyOperation) error {
 	// Delete the object (now) and recreate it (on the next sync).
 	logging.Logger.Info("Deleting for update", "parent", op.parent, "child", op.desired, "reason", "Recreate update strategy selected")
-	uid := op.observed.GetUID()
-	// Explicitly request deletion propagation, which is what users expect,
-	// since some objects default to orphaning for backwards compatibility.
-	propagation := metav1.DeletePropagationBackground
 	err := h.client.Namespace(op.desired.GetNamespace()).Delete(
 		ctx,
 		op.desired.GetName(),
-		metav1.DeleteOptions{
-			Preconditions:     &metav1.Preconditions{UID: &uid},
-			PropagationPolicy: &propagation,
-		},
+		childDeleteOptions(op.observed.GetUID(), nil),
 	)
 	if err != nil {
 		if apierrors.IsNotFound(err) {

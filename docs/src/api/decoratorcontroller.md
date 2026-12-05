@@ -365,6 +365,7 @@ The body of your response should be a JSON object with the following fields:
 | `status` | A JSON object that will completely replace the `status` field within the target object. Leave unspecified or `null` to avoid changing `status`. |
 | `attachments` | A list of JSON objects representing all the desired attachments for this target object. |
 | `resyncAfterSeconds` | Set the delay (in seconds, as a float) before an optional, one-time, per-object resync. |
+| `gracePeriodSeconds` | Optional. The grace period (in seconds, as an integer) for each attachment that Metacontroller deletes. See [Grace period for deleted attachments](#grace-period-for-deleted-attachments). |
 
 By convention, the controller for a given resource should not
 modify its own spec, so your decorator can't mutate the target's spec.
@@ -411,6 +412,44 @@ different delays (or omit the request) depending on the state of each object.
 Note that your webhook handler must return a response with a status code of `200`
 to be considered successful. Metacontroller will wait for a response for up to the
 amount defined in the [Webhook spec](./hook.md#webhook).
+
+##### Grace period for deleted attachments
+
+You can optionally set `gracePeriodSeconds` to change the grace period that
+Metacontroller uses when it deletes attachments.
+The grace period is the time that Kubernetes gives an object to shut down
+before Kubernetes removes the object.
+It has the same meaning as `kubectl delete --grace-period`.
+
+* The value is an integer number of seconds. It is not a float like
+  `resyncAfterSeconds`.
+* If you do not set the value, Metacontroller uses the default grace period of
+  each object. For a Pod, this is `terminationGracePeriodSeconds`.
+* A negative value is not valid. The sync fails with an error, and
+  Metacontroller does not use any part of the response.
+* The value applies to all attachments that this response deletes.
+  To use a different value for each attachment, delete the attachments in
+  more than one response. For example, return `gracePeriodSeconds: 0` and
+  `resyncAfterSeconds: 1` first, and then return a different value.
+  Delete the attachments with the shortest grace period first. A shorter
+  value in a later response also applies to the attachments that an earlier
+  response deleted.
+* The value also applies to attachments that are already terminating and that
+  are not in the response. If the value is shorter than the current grace
+  period of the attachment, Metacontroller deletes the attachment again with
+  the shorter value. A longer value has no effect. For example, response A
+  deletes Pod X with the default of 30 seconds. Then response B deletes Pod Y
+  with `gracePeriodSeconds: 0`. Metacontroller then also deletes Pod X at once.
+* The value has no effect when Kubernetes garbage collection deletes the
+  attachments. This occurs when you delete the parent object and the controller
+  has no `finalize` hook.
+
+**Warning:** For a Pod, `gracePeriodSeconds: 0` is a force delete.
+The API server removes the Pod object at once, but the containers can continue
+to run on the node for a short time.
+This also applies to Pods that are already terminating.
+Do not use `0` for Pods that must not run as more than one copy at the same
+time, for example the Pods of a StatefulSet.
 
 ### Finalize Hook
 
@@ -692,6 +731,9 @@ The `finalize` hook response has all the same fields as the
 | Field | Description |
 | ----- | ----------- |
 | `finalized` | A boolean indicating whether you are done finalizing. |
+
+If you set `gracePeriodSeconds`, Metacontroller also uses it for the
+attachments that a response with `finalized: true` deletes.
 
 To perform ordered teardown, you can generate attachments just like you would for
 `sync`, but omit some attachments from the desired state depending on the observed

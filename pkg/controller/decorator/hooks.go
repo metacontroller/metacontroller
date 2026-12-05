@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+	controllercommon "metacontroller/pkg/controller/common"
 	"metacontroller/pkg/controller/common/api"
 	"metacontroller/pkg/controller/decorator/api/common"
 	v1 "metacontroller/pkg/controller/decorator/api/v1"
@@ -133,6 +134,10 @@ func (c *decoratorController) executeHook(
 		}
 	}
 
+	if err := controllercommon.ValidateGracePeriodSeconds(v1Response.GracePeriodSeconds); err != nil {
+		return nil, fmt.Errorf("%s hook failed (version=%s): %w", hookInfo.hookType, hookInfo.version, err)
+	}
+
 	c.applyNamespaceDefaults(v1Response.Attachments, parent)
 	return v1Response, nil
 }
@@ -153,6 +158,7 @@ func (c *decoratorController) convertV2ToV1Response(v2Response v2.DecoratorHookR
 		Status:             v2Response.Status,
 		Attachments:        v2Response.Attachments,
 		ResyncAfterSeconds: v2Response.ResyncAfterSeconds,
+		GracePeriodSeconds: v2Response.GracePeriodSeconds,
 		Finalized:          v2Response.Finalized,
 	}
 }
