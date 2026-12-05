@@ -265,7 +265,7 @@ func deleteChildren(ctx context.Context, client *dynamicclientset.ResourceClient
 			// This observed object wasn't listed as desired.
 			options, ok := removedChildDeleteOptions(obj, gracePeriodSeconds)
 			if !ok {
-				// Skip objects that are already pending deletion.
+				// Skip objects that are pending deletion, unless the grace period is shorter.
 				continue
 			}
 			logging.Logger.Info("Deleting child", "parent", parent, "child", obj, "gracePeriodSeconds", gracePeriodSeconds, "shortenDelete", obj.GetDeletionTimestamp() != nil)
