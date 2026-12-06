@@ -30,16 +30,26 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 )
 
+// revisionTypeLabels returns the labels that prevent accidental overlap
+// between revisions of different parent types.
+func (pc *parentController) revisionTypeLabels() map[string]string {
+	return map[string]string{
+		labelKeyAPIGroup: pc.parentResource.Group,
+		labelKeyResource: pc.parentResource.Name,
+	}
+}
+
+// revisionSelector returns the selector that claimRevisions uses to find the
+// ControllerRevisions of the parent.
+func (pc *parentController) revisionSelector(parent *unstructured.Unstructured) (labels.Selector, error) {
+	return pc.makeSelector(parent, pc.revisionTypeLabels())
+}
+
 // revisionLabels returns the labels for a new ControllerRevision of the parent.
 // claimRevisions finds revisions with the selector from makeSelector.
 // Thus the labels must satisfy that selector. If they do not, the next sync
 // releases the revision and then fails to create it again ("already exists").
 func (pc *parentController) revisionLabels(parent *unstructured.Unstructured) (map[string]string, error) {
-	extraMatchLabels := map[string]string{
-		labelKeyAPIGroup: pc.parentResource.Group,
-		labelKeyResource: pc.parentResource.Name,
-	}
-
 	result := make(map[string]string)
 	if pc.isUsingGeneratedLabelSelector() {
 		result["controller-uid"] = string(parent.GetUID())
@@ -64,11 +74,11 @@ func (pc *parentController) revisionLabels(parent *unstructured.Unstructured) (m
 		}
 	}
 	// Add labels to prevent accidental overlap between different parent types.
-	for k, v := range extraMatchLabels {
+	for k, v := range pc.revisionTypeLabels() {
 		result[k] = v
 	}
 
-	selector, err := pc.makeSelector(parent, extraMatchLabels)
+	selector, err := pc.revisionSelector(parent)
 	if err != nil {
 		return nil, err
 	}
@@ -86,8 +96,9 @@ func (pc *parentController) revisionLabels(parent *unstructured.Unstructured) (m
 // Thus an orphan with the same name holds the same parent state.
 // An orphan with this name can exist if an older version created it with
 // labels that do not match the parent selector.
+// selector is the parent selector from revisionSelector.
 // canAdopt does an uncached check of the parent, as in claimRevisions.
-func adoptOrphanedRevision(ctx context.Context, client mcclient.ControllerRevisionInterface, parent *unstructured.Unstructured, revision *v1alpha1.ControllerRevision, canAdopt func() error) error {
+func adoptOrphanedRevision(ctx context.Context, client mcclient.ControllerRevisionInterface, parent *unstructured.Unstructured, revision *v1alpha1.ControllerRevision, selector labels.Selector, canAdopt func() error) error {
 	existing, err := client.Get(ctx, revision.Name, metav1.GetOptions{})
 	if err != nil {
 		return err
@@ -115,6 +126,16 @@ func adoptOrphanedRevision(ctx context.Context, client mcclient.ControllerRevisi
 	}
 	for k, v := range revision.Labels {
 		adopted.Labels[k] = v
+	}
+	// An old label can break the selector, for example with a DoesNotExist
+	// expression. Then the next sync releases the revision again. In this
+	// case, use only the desired labels. revisionLabels makes sure that they
+	// match the selector.
+	if !selector.Matches(labels.Set(adopted.Labels)) {
+		adopted.Labels = make(map[string]string, len(revision.Labels))
+		for k, v := range revision.Labels {
+			adopted.Labels[k] = v
+		}
 	}
 	ownerRefs := revision.OwnerReferences
 	for _, ref := range existing.OwnerReferences {

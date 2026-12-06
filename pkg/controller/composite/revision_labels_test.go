@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 )
@@ -173,7 +174,7 @@ func TestAdoptOrphanedRevision_whenOrphanExists_updatesItAndKeepsOtherMetadata(t
 	desired.Labels = map[string]string{"app": "test"}
 	desired.Children = []v1alpha1.ControllerRevisionChildren{{Kind: "Pod", Names: []string{"pod-0"}}}
 
-	err := adoptOrphanedRevision(context.TODO(), client, parent, desired, canAdopt)
+	err := adoptOrphanedRevision(context.TODO(), client, parent, desired, labels.Everything(), canAdopt)
 
 	require.NoError(t, err)
 	require.NotNil(t, client.updated)
@@ -184,12 +185,30 @@ func TestAdoptOrphanedRevision_whenOrphanExists_updatesItAndKeepsOtherMetadata(t
 	assert.Equal(t, desired.Children, client.updated.Children)
 }
 
+func TestAdoptOrphanedRevision_whenOldLabelBreaksSelector_usesOnlyDesiredLabels(t *testing.T) {
+	parent := newRevisionTestParent(map[string]interface{}{})
+	orphan := newRevision("rev", "42")
+	orphan.Labels = map[string]string{"legacy": "x"}
+	client := &fakeRevisionClient{stored: orphan}
+	desired := newRevision("rev", "", parentControllerRef())
+	desired.Labels = map[string]string{"app": "test"}
+	selector, err := labels.Parse("app=test,!legacy")
+	require.NoError(t, err)
+
+	err = adoptOrphanedRevision(context.TODO(), client, parent, desired, selector, canAdopt)
+
+	require.NoError(t, err)
+	require.NotNil(t, client.updated)
+	assert.Equal(t, map[string]string{"app": "test"}, client.updated.Labels)
+	assert.True(t, selector.Matches(labels.Set(client.updated.Labels)))
+}
+
 func TestAdoptOrphanedRevision_whenOwnedByOtherController_returnsError(t *testing.T) {
 	parent := newRevisionTestParent(map[string]interface{}{})
 	otherOwner := metav1.OwnerReference{Kind: TestKind, Name: "other", UID: "other-uid", Controller: ptr.To(true)}
 	client := &fakeRevisionClient{stored: newRevision("rev", "42", otherOwner)}
 
-	err := adoptOrphanedRevision(context.TODO(), client, parent, newRevision("rev", ""), canAdopt)
+	err := adoptOrphanedRevision(context.TODO(), client, parent, newRevision("rev", ""), labels.Everything(), canAdopt)
 
 	require.Error(t, err)
 	assert.Nil(t, client.updated)
@@ -199,7 +218,7 @@ func TestAdoptOrphanedRevision_whenOwnedBySameParent_returnsErrorAndKeepsRevisio
 	parent := newRevisionTestParent(map[string]interface{}{})
 	client := &fakeRevisionClient{stored: newRevision("rev", "42", parentControllerRef())}
 
-	err := adoptOrphanedRevision(context.TODO(), client, parent, newRevision("rev", ""), canAdopt)
+	err := adoptOrphanedRevision(context.TODO(), client, parent, newRevision("rev", ""), labels.Everything(), canAdopt)
 
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "not in the cache yet")
@@ -213,7 +232,7 @@ func TestAdoptOrphanedRevision_whenOrphanIsBeingDeleted_returnsError(t *testing.
 	orphan.DeletionTimestamp = &now
 	client := &fakeRevisionClient{stored: orphan}
 
-	err := adoptOrphanedRevision(context.TODO(), client, parent, newRevision("rev", ""), canAdopt)
+	err := adoptOrphanedRevision(context.TODO(), client, parent, newRevision("rev", ""), labels.Everything(), canAdopt)
 
 	require.Error(t, err)
 	assert.Nil(t, client.updated)
@@ -224,7 +243,7 @@ func TestAdoptOrphanedRevision_whenCanAdoptFails_returnsError(t *testing.T) {
 	client := &fakeRevisionClient{stored: newRevision("rev", "42")}
 	cannotAdopt := func() error { return fmt.Errorf("parent is being deleted") }
 
-	err := adoptOrphanedRevision(context.TODO(), client, parent, newRevision("rev", ""), cannotAdopt)
+	err := adoptOrphanedRevision(context.TODO(), client, parent, newRevision("rev", ""), labels.Everything(), cannotAdopt)
 
 	require.Error(t, err)
 	assert.Nil(t, client.updated)

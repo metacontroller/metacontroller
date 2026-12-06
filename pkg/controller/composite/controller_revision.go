@@ -51,12 +51,9 @@ const (
 func (pc *parentController) claimRevisions(ctx context.Context, parent *unstructured.Unstructured) ([]*v1alpha1.ControllerRevision, error) {
 	parentGVK := pc.parentResource.GroupVersionKind()
 
-	// Add labels to prevent accidental overlap between different parent types.
-	extraMatchLabels := map[string]string{
-		labelKeyAPIGroup: pc.parentResource.Group,
-		labelKeyResource: pc.parentResource.Name,
-	}
-	selector, err := pc.makeSelector(parent, extraMatchLabels)
+	// The selector also has labels that prevent accidental overlap between
+	// different parent types.
+	selector, err := pc.revisionSelector(parent)
 	if err != nil {
 		return nil, err
 	}
@@ -275,7 +272,11 @@ func (pc *parentController) manageRevisions(ctx context.Context, parent *unstruc
 			logging.Logger.Info("Creating ControllerRevision", "parent_kind", parent.GetKind(), "parent", parent, "name", revision.GetName())
 			_, err := client.Create(ctx, revision, metav1.CreateOptions{})
 			if apierrors.IsAlreadyExists(err) {
-				err = adoptOrphanedRevision(ctx, client, parent, revision, pc.canAdoptFunc(ctx, parent))
+				var selector labels.Selector
+				selector, err = pc.revisionSelector(parent)
+				if err == nil {
+					err = adoptOrphanedRevision(ctx, client, parent, revision, selector, pc.canAdoptFunc(ctx, parent))
+				}
 			}
 			if err != nil {
 				return fmt.Errorf("can't create ControllerRevision %v for %v %v/%v: %w", revision.Name, pc.parentResource.Kind, parent.GetNamespace(), parent.GetName(), err)
