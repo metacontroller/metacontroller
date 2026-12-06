@@ -19,6 +19,7 @@ import io
 import json
 import copy
 import re
+import time
 
 def is_job_finished(job):
   for condition in job.get('status', {}).get('conditions', []):
@@ -47,6 +48,35 @@ def new_pod(job, index):
 
   return pod
 
+def add_ttl(job, response):
+  # Record the finish time one time, also without a TTL. Then a TTL that you
+  # add later counts from the finish time. The CRD keeps unknown fields, so
+  # the API server does not remove status.finishedAt. A job that finished
+  # before this hook version has no finish time, so it starts now.
+  status = dict(response['status'])
+  finished_at = status.get('finishedAt')
+  if isinstance(finished_at, bool) or not isinstance(finished_at, (int, float)):
+    finished_at = time.time()
+  status['finishedAt'] = finished_at
+  response['status'] = status
+
+  # spec.ttlSecondsAfterFinished is optional. Without it, the job stays.
+  # The CRD has no schema, so check the value here. Ignore a value that is
+  # not a number or that is negative.
+  ttl = job['spec'].get('ttlSecondsAfterFinished')
+  if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or ttl < 0:
+    return response
+
+  remaining = finished_at + ttl - time.time()
+  if remaining <= 0:
+    # Ask Metacontroller to delete the job. Kubernetes then deletes the Pods.
+    response['deleteParent'] = True
+  else:
+    # Check again at least one time each day. Metacontroller cannot keep a
+    # very long delay.
+    response['resyncAfterSeconds'] = min(remaining, 86400)
+  return response
+
 class Controller(BaseHTTPRequestHandler):
   def sync(self, job, children) -> dict:
     # Arrange observed Pods by index, and count by phase.
@@ -68,10 +98,11 @@ class Controller(BaseHTTPRequestHandler):
     # stop actively managing Pods since they might get deleted by Pod GC.
     # Just generate a desired state for any observed Pods and return status.
     if is_job_finished(job):
-      return {
+      response = {
         'status': job['status'],
         'children': [new_pod(job, i) for i, pod in observed_pods.items()]
       }
+      return add_ttl(job, response)
 
     # Compute status based on what we observed, before building desired state.
     spec_completions = job['spec'].get('completions', 1)

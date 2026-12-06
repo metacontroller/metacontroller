@@ -66,7 +66,8 @@ Each entry in the `resources` list has the following fields:
 | `resource`                                   | The canonical, lowercase, plural name of the target resource. (e.g. `deployments`, `replicasets`, `statefulsets`)                                                                      |
 | [`labelSelector`](#label-selector)           | An optional label selector for narrowing down the objects to target.                                                                                                                   |
 | [`annotationSelector`](#annotation-selector) | An optional annotation selector for narrowing down the objects to target.                                                                                                              |
-| `ignoreStatusChanges`                        | An optional field through which status changes can be ignored for reconcilation. If set to `true`, only spec changes or labels/annotations changes will reconcile the parent resource. |
+| `ignoreStatusChanges`                        | An optional field through which status changes can be ignored for reconcilation. If set to `true`, only spec changes or labels/annotations changes will reconcile the parent resource. A change of the owner references also starts a sync, because it can change the result of `deleteParent`. |
+| `allowDeleteParent`                          | Optional. The default is `false`. If `true`, the sync hook can ask Metacontroller to delete the target object with `deleteParent`. See [Delete the parent](#delete-the-parent).                             |
 
 ### Label Selector
 
@@ -374,6 +375,7 @@ The body of your response should be a JSON object with the following fields:
 | `attachments` | A list of JSON objects representing all the desired attachments for this target object. |
 | `resyncAfterSeconds` | Set the delay (in seconds, as a float) before an optional, one-time, per-object resync. |
 | `gracePeriodSeconds` | Optional. The grace period (in seconds, as an integer) for each attachment that Metacontroller deletes. See [Grace period for deleted attachments](#grace-period-for-deleted-attachments). |
+| `deleteParent` | Optional. A request to delete the target object. Metacontroller refuses it if the resource rule does not have `allowDeleteParent: true`, or if the target object has a controller reference. See [Delete the parent](#delete-the-parent). |
 
 By convention, the controller for a given resource should not
 modify its own spec, so your decorator can't mutate the target's spec.
@@ -466,6 +468,141 @@ The containers can continue to run on the node for a short time.
 This also applies to Pods that are already terminating.
 Do not use `0` for Pods that must not run as more than one copy at the same
 time, for example the Pods of a StatefulSet.
+
+##### Delete the parent
+
+Set `deleteParent: true` in the sync hook response to ask Metacontroller to
+delete the parent object (the target object of the sync hook).
+This is a request, and Metacontroller can refuse it.
+Use it for a parent that completed its work, or for a parent that is not
+valid and cannot become valid.
+With `resyncAfterSeconds`, you can delete a parent some time after it
+finishes (see the example below).
+
+A DecoratorController can select objects that other tools or teams own, for
+example Pods or Namespaces.
+For this reason, the delete is off by default.
+To turn it on, set `allowDeleteParent: true` in the resource rule of the
+parent. A resource rule is one item in `spec.resources`
+(see [Resources](#resources)).
+If more than one resource rule has the same API group and kind, each of
+them must allow the delete.
+Helm does not upgrade the CRDs in the `crds/` directory of a chart. If the
+cluster has an old DecoratorController CRD, the API server removes
+`allowDeleteParent` without a message, and Metacontroller does not delete the
+parent. Apply the new CRDs before you use this field.
+
+What Metacontroller does:
+
+| Case | Result | Event |
+|---|---|---|
+| `finalize` call | Ignores `deleteParent`. | None |
+| The parent has `metadata.deletionTimestamp` | Ignores `deleteParent`. | None |
+| The parent has a controller reference, or the resource rule does not allow the delete | Does not delete the parent. Continues the sync with the other fields of the response. | `Warning` `ParentDeleteRefused` |
+| The delete succeeds | Does not apply `attachments`. Does not update the parent. | `Normal` `ParentDeleted` |
+| The parent changed (conflict) | Does not apply the response. Syncs the parent again after a delay that increases after each failure, or at once when the parent changes again. | None |
+| The parent is already gone | Does nothing. | None |
+| Other error, for example no RBAC permission | Does not apply the response. Tries again. | `Warning` `SyncError` |
+
+* A controller reference is the owner reference (an item in
+  `metadata.ownerReferences`) with `controller: true`.
+  It shows that a different controller owns the parent.
+* Metacontroller deletes the parent only if it is the same version that
+  Metacontroller read (same `metadata.uid` and `metadata.resourceVersion`).
+  If the parent changed after Metacontroller read it, the API server refuses
+  the delete.
+  Then Metacontroller syncs the parent again, and the hook decides again with
+  the new data.
+* Metacontroller uses background propagation.
+  Kubernetes deletes the attachments that have an owner reference to the parent
+  after it removes the parent.
+  Kubernetes does not delete a cluster-scoped attachment of a namespaced parent.
+  Kubernetes also does not delete an attachment that has a different owner that
+  still exists.
+* Metacontroller records the events only on the parent.
+  For a cluster-scoped parent, the event is in the `default` namespace.
+* `deleteParent` must be a boolean.
+  Older Metacontroller versions ignored this field in a v1 hook response.
+  Now `true` asks Metacontroller to delete the parent, and a value that is
+  not a boolean makes the hook call fail, also for a `finalize` call.
+  If an old hook sends this field for a different purpose, remove it.
+  The event recorder of Metacontroller merges events that are the same.
+* If the controller has a `finalize` hook, Metacontroller calls it after the
+  delete, as it does for all other deletes.
+  See [Finalize Hook](#finalize-hook).
+* In a `sync` call, Metacontroller deletes the parent before it reads
+  `finalized`.
+* The Metacontroller service account needs the `delete` permission on the
+  parent resource. The default RBAC rules give it. If you change
+  `clusterRole.rules` in the Helm chart, keep this permission.
+* A tool that applies manifests again, for example a GitOps tool, can create
+  a deleted parent again. Remove the parent from the source of the tool too.
+
+Always return the usual fields together with `deleteParent`.
+If Metacontroller refuses the delete and the response has no `attachments`,
+Metacontroller deletes all attachments of the parent.
+
+**Warning:** A delete of a Namespace deletes all objects in it. A delete of
+a CRD deletes all its custom resources. Be careful when you set
+`allowDeleteParent: true` for such resources.
+
+###### Example: delete a parent some time after it finishes
+
+Use `deleteParent` with `resyncAfterSeconds` to delete a parent some time
+after it finishes.
+This is like `ttlSecondsAfterFinished` of a Job.
+You can use a different time for success and for failure.
+The resource rule must have `allowDeleteParent: true`.
+
+The status of the target object usually belongs to a different controller.
+Also, the API server removes status fields that the schema does not declare.
+For this reason, the hook below keeps the finish time in an annotation of
+the parent.
+The hook sets the annotation with the `annotations` field of the response.
+Users and tools that can edit the parent can also change this annotation.
+An earlier time makes Metacontroller delete the parent earlier.
+If this is a risk, use an admission policy that allows only Metacontroller
+to change the annotation.
+
+```python
+import math
+import time
+
+# The annotation that keeps the finish time, in seconds since the epoch.
+FINISHED_AT = "example.com/finished-at"
+# Time to keep a finished parent, in seconds, for each result.
+TTL_SECONDS = {"Succeeded": 3600, "Failed": 86400}
+
+def sync(parent, attachments):
+    # Your own function. It reads the status of the target object.
+    status = observed_status(parent, attachments)
+    # Always return the usual fields. Metacontroller uses them if it
+    # does not delete the parent.
+    response = {"attachments": desired_attachments(parent)}
+    ttl = TTL_SECONDS.get(status.get("phase"))
+    if ttl is None:
+        # Remove an old finish time. A null value removes the annotation.
+        response["annotations"] = {FINISHED_AT: None}
+        return response
+
+    # Keep the finish time from an earlier sync.
+    # Start again if the value is not a finite number.
+    annotations = parent["metadata"].get("annotations") or {}
+    try:
+        finished_at = float(annotations[FINISHED_AT])
+    except (KeyError, ValueError):
+        finished_at = time.time()
+    if not math.isfinite(finished_at):
+        finished_at = time.time()
+    # Annotation values must be strings.
+    response["annotations"] = {FINISHED_AT: str(finished_at)}
+    remaining = finished_at + ttl - time.time()
+    if remaining <= 0:
+        response["deleteParent"] = True
+    else:
+        response["resyncAfterSeconds"] = remaining
+    return response
+```
 
 ### Finalize Hook
 

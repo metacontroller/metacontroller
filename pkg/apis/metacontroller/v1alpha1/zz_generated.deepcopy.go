@@ -663,6 +663,11 @@ func (in *DecoratorControllerResourceRule) DeepCopyInto(out *DecoratorController
 		*out = new(bool)
 		**out = **in
 	}
+	if in.AllowDeleteParent != nil {
+		in, out := &in.AllowDeleteParent, &out.AllowDeleteParent
+		*out = new(bool)
+		**out = **in
+	}
 	return
 }
 

@@ -46,6 +46,8 @@ The body of your response should be a JSON object with the following fields:
 The `relatedResources` field should contain a flat list of objects,
 not an associative array.
 
+The customize hook response has no `deleteParent` field.
+
 Each `ResourceRule` object should be a JSON object with the following fields:
 
 | Field | Description |

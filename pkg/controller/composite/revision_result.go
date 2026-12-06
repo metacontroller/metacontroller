@@ -27,12 +27,14 @@ import (
 // revision.
 func aggregateRevisionResults(parentRevisions []*parentRevision, children []*unstructured.Unstructured) *v1.CompositeHookResponse {
 	latest := parentRevisions[0]
-	// We take parent status and grace period only from the latest revision.
-	// Only the latest revision decides which children Metacontroller deletes.
+	// We take parent status, grace period, and deleteParent only from the
+	// latest revision. Only the latest revision decides which children
+	// Metacontroller deletes, and if Metacontroller deletes the parent.
 	syncResult := &v1.CompositeHookResponse{
 		Status:             latest.syncResult.Status,
 		Children:           children,
 		GracePeriodSeconds: latest.syncResult.GracePeriodSeconds,
+		DeleteParent:       latest.syncResult.DeleteParent,
 	}
 
 	// Aggregate `resyncAfterSeconds` from all revisions.

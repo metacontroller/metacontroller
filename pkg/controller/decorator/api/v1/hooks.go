@@ -55,6 +55,12 @@ type DecoratorHookResponse struct {
 
 	// Finalized is only used by the finalize hook.
 	Finalized bool `json:"finalized"`
+
+	// DeleteParent asks Metacontroller to delete the parent. Metacontroller
+	// uses it only from the sync hook. Metacontroller refuses the request if
+	// the parent has a controller reference or if the resource rule does not
+	// have allowDeleteParent: true.
+	DeleteParent bool `json:"deleteParent,omitempty"`
 }
 
 type requestBuilder struct {

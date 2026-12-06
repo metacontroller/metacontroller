@@ -1,0 +1,19 @@
+apiVersion: ctl.enisoc.com/v1
+kind: IndexedJob
+metadata:
+  name: print-index-ttl
+spec:
+  completions: 2
+  parallelism: 2
+  # Delete the IndexedJob and its Pods 15 seconds after it finishes.
+  ttlSecondsAfterFinished: 15
+  template:
+    metadata:
+      labels:
+        app: print-index-ttl
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: print-index
+        image: busybox
+        command: ["sh", "-c", "echo ${JOB_INDEX}"]

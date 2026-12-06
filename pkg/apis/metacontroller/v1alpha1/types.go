@@ -417,6 +417,11 @@ type DecoratorControllerResourceRule struct {
 	LabelSelector       *metav1.LabelSelector `json:"labelSelector,omitempty"`
 	AnnotationSelector  *AnnotationSelector   `json:"annotationSelector,omitempty"`
 	IgnoreStatusChanges *bool                 `json:"ignoreStatusChanges,omitempty"`
+	// AllowDeleteParent lets the sync hook ask Metacontroller to delete the
+	// target object with deleteParent. The default is false. If more than one
+	// rule has the same group and kind, each rule must allow it.
+	// +optional
+	AllowDeleteParent *bool `json:"allowDeleteParent,omitempty"`
 }
 
 type AnnotationSelector struct {

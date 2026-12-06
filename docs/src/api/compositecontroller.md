@@ -88,7 +88,7 @@ The `parentResource` rule has the following fields:
 | `resource`                          | The canonical, lowercase, plural name of the parent resource. (e.g. `deployments`, `replicasets`, `statefulsets`)                                                                     |
 | `labelSelector`                     | An optional label selector for narrowing down the objects to target. When not set defaults to all objects                                                                             |
 | [`revisionHistory`](#revision-history) | If any [child resources][] use rolling updates, this field specifies how parent revisions are tracked.                                                                                |
-| `ignoreStatusChanges`               | An optional field through which status changes can be ignored for reconcilation. If set to `true`, only spec changes or labels/annotations changes will reconcile the parent resource. |
+| `ignoreStatusChanges`               | An optional field through which status changes can be ignored for reconcilation. If set to `true`, only spec changes or labels/annotations changes will reconcile the parent resource. A change of the owner references also starts a sync, because it can change the result of `deleteParent`. |
 
 ### Label Selector
 
@@ -496,6 +496,7 @@ The body of your response should be a JSON object with the following fields:
 | `children` | A list of JSON objects representing all the desired children for this parent object. |
 | `resyncAfterSeconds` | Set the delay (in seconds, as a float) before an optional, one-time, per-object resync. |
 | `gracePeriodSeconds` | Optional. The grace period (in seconds, as an integer) for each child that Metacontroller deletes. See [Grace period for deleted children](#grace-period-for-deleted-children). |
+| `deleteParent` | Optional. A request to delete the parent object. Metacontroller refuses it if the parent has a controller reference. See [Delete the parent](#delete-the-parent). |
 
 What you put in `status` is up to you, but usually it's best to follow
 conventions established by controllers like Deployment.
@@ -591,6 +592,115 @@ The containers can continue to run on the node for a short time.
 This also applies to Pods that are already terminating.
 Do not use `0` for Pods that must not run as more than one copy at the same
 time, for example the Pods of a StatefulSet.
+
+##### Delete the parent
+
+Set `deleteParent: true` in the sync hook response to ask Metacontroller to
+delete the parent object.
+This is a request, and Metacontroller can refuse it.
+Use it for a parent that completed its work, or for a parent that is not
+valid and cannot become valid.
+With `resyncAfterSeconds`, you can delete a parent some time after it
+finishes (see the example below).
+
+What Metacontroller does:
+
+| Case | Result | Event |
+|---|---|---|
+| `finalize` call | Ignores `deleteParent`. | None |
+| The parent has `metadata.deletionTimestamp` | Ignores `deleteParent`. | None |
+| The parent has a controller reference | Does not delete the parent. Continues the sync with the other fields of the response. | `Warning` `ParentDeleteRefused` |
+| The delete succeeds | Does not apply `children`. Does not update the parent. | `Normal` `ParentDeleted` |
+| The parent changed (conflict) | Does not apply the response. Syncs the parent again after a delay that increases after each failure, or at once when the parent changes again. | None |
+| The parent is already gone | Does nothing. | None |
+| Other error, for example no RBAC permission | Does not apply the response. Tries again. | `Warning` `SyncError` |
+
+* A controller reference is the owner reference (an item in
+  `metadata.ownerReferences`) with `controller: true`.
+  It shows that a different controller owns the parent.
+* Metacontroller deletes the parent only if it is the same version that
+  Metacontroller read (same `metadata.uid` and `metadata.resourceVersion`).
+  If the parent changed after Metacontroller read it, the API server refuses
+  the delete.
+  Then Metacontroller syncs the parent again, and the hook decides again with
+  the new data.
+* Metacontroller uses background propagation.
+  Kubernetes deletes the children that have an owner reference to the parent
+  after it removes the parent.
+  Kubernetes does not delete a cluster-scoped child of a namespaced parent.
+  Kubernetes also does not delete a child that has a different owner that
+  still exists.
+* Metacontroller records the events only on the parent.
+  For a cluster-scoped parent, the event is in the `default` namespace.
+* `deleteParent` must be a boolean.
+  Older Metacontroller versions ignored this field in a v1 hook response.
+  Now `true` asks Metacontroller to delete the parent, and a value that is
+  not a boolean makes the hook call fail, also for a `finalize` call.
+  If an old hook sends this field for a different purpose, remove it.
+  The event recorder of Metacontroller merges events that are the same.
+* Before the hook call, Metacontroller adopts objects that have no owner and
+  that match the parent selector.
+  It adds an owner reference to them, and the hook gets them in `children`.
+  If the hook deletes the parent, Kubernetes also deletes these children.
+* If the controller has a `finalize` hook, Metacontroller calls it after the
+  delete, as it does for all other deletes.
+  See [Finalize Hook](#finalize-hook).
+* In a `sync` call, Metacontroller deletes the parent before it reads
+  `finalized`.
+* During a rolling update, Metacontroller uses only the value from the latest
+  parent revision.
+  But Metacontroller calls the hook for each parent revision.
+  If the hook fails for an older revision, Metacontroller does not delete the
+  parent until the hook works again.
+  See [Child Update Methods](#child-update-methods).
+* The Metacontroller service account needs the `delete` permission on the
+  parent resource. The default RBAC rules give it. If you change
+  `clusterRole.rules` in the Helm chart, keep this permission.
+* A tool that applies manifests again, for example a GitOps tool, can create
+  a deleted parent again. Remove the parent from the source of the tool too.
+
+Always return the usual fields together with `deleteParent`.
+If Metacontroller refuses the delete and the response has no `children`,
+Metacontroller deletes all children.
+It also replaces the parent `status` with the `status` of the response.
+
+###### Example: delete a parent some time after it finishes
+
+Use `deleteParent` with `resyncAfterSeconds` to delete a parent some time
+after it finishes.
+This is like `ttlSecondsAfterFinished` of a Job.
+You can use a different time for success and for failure.
+The hook below keeps the finish time in `status.finishedAt` of the parent.
+The parent CRD schema must declare `status.finishedAt` as a number, or the
+`status` must keep unknown fields (`x-kubernetes-preserve-unknown-fields: true`).
+If not, the API server removes the field, and Metacontroller never deletes
+the parent.
+
+```python
+import time
+
+# Time to keep a finished parent, in seconds, for each result.
+TTL_SECONDS = {"Succeeded": 3600, "Failed": 86400}
+
+def sync(parent, children):
+    status = compute_status(parent, children)  # your own function
+    # Always return the usual fields. Metacontroller uses them if it
+    # does not delete the parent.
+    response = {"status": status, "children": desired_children(parent)}
+    ttl = TTL_SECONDS.get(status.get("phase"))
+    if ttl is None:
+        return response
+
+    # Keep the finish time from an earlier sync.
+    finished_at = (parent.get("status") or {}).get("finishedAt", time.time())
+    status["finishedAt"] = finished_at
+    remaining = finished_at + ttl - time.time()
+    if remaining <= 0:
+        response["deleteParent"] = True
+    else:
+        response["resyncAfterSeconds"] = remaining
+    return response
+```
 
 ### Finalize Hook
 

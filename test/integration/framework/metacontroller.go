@@ -25,6 +25,7 @@ import (
 
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func CRDResourceRule(crd *apiextensions.CustomResourceDefinition) *v1alpha1.ResourceRule {
@@ -406,7 +407,7 @@ func (f *Fixture) CreateDecoratorControllerWithEndpointConfigs(
 // it in the test API server.
 func (f *Fixture) CreateDecoratorController(name, syncHookURL, customizeHookUrl string, parentRule, childRule *v1alpha1.ResourceRule, labels *map[string]string) *v1alpha1.DecoratorController {
 	parentResource := v1alpha1.DecoratorControllerResourceRule{ResourceRule: *parentRule}
-	return f.createDecoratorController(name, syncHookURL, customizeHookUrl, parentResource, childRule, labels)
+	return f.createDecoratorController(name, syncHookURL, customizeHookUrl, parentResource, childRule, labels, nil)
 }
 
 // CreateDecoratorControllerWithAnnotationSelector generates a test
@@ -417,10 +418,30 @@ func (f *Fixture) CreateDecoratorControllerWithAnnotationSelector(name, syncHook
 		ResourceRule:       *parentRule,
 		AnnotationSelector: annotationSelector,
 	}
-	return f.createDecoratorController(name, syncHookURL, customizeHookUrl, parentResource, childRule, nil)
+	return f.createDecoratorController(name, syncHookURL, customizeHookUrl, parentResource, childRule, nil, nil)
 }
 
-func (f *Fixture) createDecoratorController(name, syncHookURL, customizeHookUrl string, parentResource v1alpha1.DecoratorControllerResourceRule, childRule *v1alpha1.ResourceRule, labels *map[string]string) *v1alpha1.DecoratorController {
+// CreateControllerObject installs the given controller object in the test API
+// server. TearDown deletes the object before it deletes the objects that the
+// test created earlier, for example the CRDs.
+func (f *Fixture) CreateControllerObject(controller client.Object) {
+	if err := f.metacontroller.Create(context.Background(), controller); err != nil {
+		f.t.Fatal(err)
+	}
+	f.deferTeardown(func() error {
+		return f.metacontroller.Delete(context.Background(), controller)
+	})
+}
+
+// CreateDecoratorControllerWithResourceRule generates a test
+// DecoratorController with the given parent resource rule and installs it in
+// the test API server. version sets the version of the sync hook. Nil means
+// the default version.
+func (f *Fixture) CreateDecoratorControllerWithResourceRule(name, syncHookURL, customizeHookURL string, parentRule v1alpha1.DecoratorControllerResourceRule, childRule *v1alpha1.ResourceRule, version *v1alpha1.HookVersion) *v1alpha1.DecoratorController {
+	return f.createDecoratorController(name, syncHookURL, customizeHookURL, parentRule, childRule, nil, version)
+}
+
+func (f *Fixture) createDecoratorController(name, syncHookURL, customizeHookUrl string, parentResource v1alpha1.DecoratorControllerResourceRule, childRule *v1alpha1.ResourceRule, labels *map[string]string, version *v1alpha1.HookVersion) *v1alpha1.DecoratorController {
 	childResources := []v1alpha1.DecoratorControllerAttachmentRule{}
 	if childRule != nil {
 		childResources = append(childResources, v1alpha1.DecoratorControllerAttachmentRule{ResourceRule: *childRule})
@@ -452,6 +473,7 @@ func (f *Fixture) createDecoratorController(name, syncHookURL, customizeHookUrl 
 					Webhook: &v1alpha1.Webhook{
 						URL: &syncHookURL,
 					},
+					Version: version,
 				},
 				Customize: customizeHook,
 			},

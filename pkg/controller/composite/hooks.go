@@ -27,6 +27,7 @@ import (
 	v2 "metacontroller/pkg/controller/composite/api/v2"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/klog/v2"
 )
 
 // hookCallInfo contains information about which hook to call and how
@@ -133,6 +134,12 @@ func (pc *parentController) executeHook(
 		return nil, fmt.Errorf("%s hook failed (version=%s): %w", hookInfo.hookType, hookInfo.version, err)
 	}
 
+	// Metacontroller uses deleteParent only from the sync hook.
+	if hookInfo.isFinalizing && v1Response.DeleteParent {
+		pc.logger.V(4).Info("Ignore deleteParent from the finalize hook", "object", klog.KObj(parent))
+		v1Response.DeleteParent = false
+	}
+
 	pc.applyNamespaceDefaults(v1Response.Children, parent)
 	return v1Response, nil
 }
@@ -153,6 +160,7 @@ func (pc *parentController) convertV2ToV1Response(v2Response v2.CompositeHookRes
 		ResyncAfterSeconds: v2Response.ResyncAfterSeconds,
 		GracePeriodSeconds: v2Response.GracePeriodSeconds,
 		Finalized:          v2Response.Finalized,
+		DeleteParent:       v2Response.DeleteParent,
 	}
 }
 
