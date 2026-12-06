@@ -32,6 +32,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -50,12 +51,9 @@ const (
 func (pc *parentController) claimRevisions(ctx context.Context, parent *unstructured.Unstructured) ([]*v1alpha1.ControllerRevision, error) {
 	parentGVK := pc.parentResource.GroupVersionKind()
 
-	// Add labels to prevent accidental overlap between different parent types.
-	extraMatchLabels := map[string]string{
-		labelKeyAPIGroup: pc.parentResource.Group,
-		labelKeyResource: pc.parentResource.Name,
-	}
-	selector, err := pc.makeSelector(parent, extraMatchLabels)
+	// The selector also has labels that prevent accidental overlap between
+	// different parent types.
+	selector, err := pc.revisionSelector(parent)
 	if err != nil {
 		return nil, err
 	}
@@ -272,7 +270,15 @@ func (pc *parentController) manageRevisions(ctx context.Context, parent *unstruc
 		} else {
 			// Create
 			logging.Logger.Info("Creating ControllerRevision", "parent_kind", parent.GetKind(), "parent", parent, "name", revision.GetName())
-			if _, err := client.Create(ctx, revision, metav1.CreateOptions{}); err != nil {
+			_, err := client.Create(ctx, revision, metav1.CreateOptions{})
+			if apierrors.IsAlreadyExists(err) {
+				var selector labels.Selector
+				selector, err = pc.revisionSelector(parent)
+				if err == nil {
+					err = adoptOrphanedRevision(ctx, client, parent, revision, selector, pc.canAdoptFunc(ctx, parent))
+				}
+			}
+			if err != nil {
 				return fmt.Errorf("can't create ControllerRevision %v for %v %v/%v: %w", revision.Name, pc.parentResource.Kind, parent.GetNamespace(), parent.GetName(), err)
 			}
 		}
@@ -286,25 +292,10 @@ func (pc *parentController) newControllerRevision(parent *unstructured.Unstructu
 	if err != nil {
 		return nil, fmt.Errorf("can't marshal ControllerRevision parentPatch: %w", err)
 	}
-	var labels map[string]string
-	if pc.isUsingGeneratedLabelSelector() {
-		labels = make(map[string]string)
-		labels["controller-uid"] = string(parent.GetUID())
-	} else {
-		// TODO https://github.com/metacontroller/metacontroller/issues/194
-		// Get labels from the parent object's spec.template.
-		// This is how we find any orphaned ControllerRevisions for a given parent.
-		labels, _, err = unstructured.NestedStringMap(parent.UnstructuredContent(), "spec", "template", "metadata", "labels")
-		if err != nil {
-			return nil, fmt.Errorf("invalid labels on parent %v %v/%v: %w", parent.GetKind(), parent.GetNamespace(), parent.GetName(), err)
-		}
+	labels, err := pc.revisionLabels(parent)
+	if err != nil {
+		return nil, err
 	}
-	// Add labels to prevent accidental overlap between different parent types.
-	if labels == nil {
-		labels = make(map[string]string)
-	}
-	labels[labelKeyAPIGroup] = pc.parentResource.Group
-	labels[labelKeyResource] = pc.parentResource.Name
 
 	revision := &v1alpha1.ControllerRevision{
 		TypeMeta: metav1.TypeMeta{

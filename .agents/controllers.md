@@ -114,7 +114,6 @@ Errors and requeue:
   the hook response. Do not assume that hook activity shows on the object.
 - `composite/controller.go`: a parent with `generateSelector: true` cannot be
   found through the UID lookup.
-- `composite/controller_revision.go`: open issue 194.
 - `decorator/controller.go`: the controller syncs again after its own updates.
 
 Search for `TODO` in the file to find the exact place.
