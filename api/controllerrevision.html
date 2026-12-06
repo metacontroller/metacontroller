@@ -171,6 +171,7 @@ ControllerRevisions are adopted based on the parent's label selector,
 the same way controllers like ReplicaSet adopt Pods.</p>
 <ul>
 <li><a href="#example">Example</a></li>
+<li><a href="#labels">Labels</a></li>
 <li><a href="#parent-patch">Parent Patch</a></li>
 <li><a href="#children">Children</a></li>
 </ul>
@@ -196,6 +197,27 @@ children:
   - nginx-backend-1
   - nginx-backend-2
 </code></pre>
+<h2 id="labels"><a class="header" href="#labels">Labels</a></h2>
+<p>Metacontroller finds the ControllerRevisions of a parent with the parent
+label selector. Thus each ControllerRevision gets labels that match this
+selector:</p>
+<ul>
+<li>If <code>generateSelector</code> is <code>true</code>, the revision gets the label
+<code>controller-uid: &lt;parent UID&gt;</code>.</li>
+<li>If <code>generateSelector</code> is <code>false</code>, the revision gets the labels from
+<code>spec.template.metadata.labels</code> and <code>spec.selector.matchLabels</code> of the
+parent.</li>
+</ul>
+<p>Each revision also gets the labels <code>metacontroller.k8s.io/apiGroup</code> and
+<code>metacontroller.k8s.io/resource</code> of the parent resource.</p>
+<p>If the parent selector has only <code>matchExpressions</code>, put labels that satisfy
+the expressions in <code>spec.template.metadata.labels</code> of the parent.
+If the labels do not match the selector, the sync fails with an error.
+The error message shows the labels and the selector.</p>
+<p>Older versions of Metacontroller could make a ControllerRevision with labels
+that do not match the parent selector. Such a revision loses its owner.
+If Metacontroller finds a revision with the same name and no owner, it adopts
+the revision and gives it the correct labels.</p>
 <h2 id="parent-patch"><a class="header" href="#parent-patch">Parent Patch</a></h2>
 <p>The <code>parentPatch</code> field stores a partial representation of the parent object
 at a given revision, containing only those fields listed by the lambda controller
