@@ -1,3 +1,10 @@
+# [4.21.0](https://github.com/metacontroller/metacontroller/compare/v4.20.0...v4.21.0) (2026-12-06)
+
+
+### Features
+
+* **controller:** [#238](https://github.com/metacontroller/metacontroller/issues/238) - warn about invalid desired children ([#1349](https://github.com/metacontroller/metacontroller/issues/1349)) ([40a24a6](https://github.com/metacontroller/metacontroller/commit/40a24a671cd2618c599faf8bcabd32b470361bb5)) — @grzesuav
+
 # [4.20.0](https://github.com/metacontroller/metacontroller/compare/v4.19.1...v4.20.0) (2026-12-05)
 
 
