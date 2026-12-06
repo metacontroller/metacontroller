@@ -55,6 +55,31 @@ children:
   - nginx-backend-2
 ```
 
+## Labels
+
+Metacontroller finds the ControllerRevisions of a parent with the parent
+label selector. Thus each ControllerRevision gets labels that match this
+selector:
+
+- If `generateSelector` is `true`, the revision gets the label
+  `controller-uid: <parent UID>`.
+- If `generateSelector` is `false`, the revision gets the labels from
+  `spec.template.metadata.labels` and `spec.selector.matchLabels` of the
+  parent.
+
+Each revision also gets the labels `metacontroller.k8s.io/apiGroup` and
+`metacontroller.k8s.io/resource` of the parent resource.
+
+If the parent selector has only `matchExpressions`, put labels that satisfy
+the expressions in `spec.template.metadata.labels` of the parent.
+If the labels do not match the selector, the sync fails with an error.
+The error message shows the labels and the selector.
+
+Older versions of Metacontroller could make a ControllerRevision with labels
+that do not match the parent selector. Such a revision loses its owner.
+If Metacontroller finds a revision with the same name and no owner, it adopts
+the revision and gives it the correct labels.
+
 ## Parent Patch
 
 The `parentPatch` field stores a partial representation of the parent object
