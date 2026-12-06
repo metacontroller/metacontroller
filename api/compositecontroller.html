@@ -231,7 +231,7 @@ spec:
 <tr><td><a href="#parent-resource"><code>parentResource</code></a></td><td>A single resource rule specifying the parent resource.</td></tr>
 <tr><td><a href="#child-resources"><code>childResources</code></a></td><td>A list of resource rules specifying the child resources.</td></tr>
 <tr><td><a href="#resync-period"><code>resyncPeriodSeconds</code></a></td><td>How often, in seconds, you want every parent object to be resynced (sent to your hook), even if no changes are detected.</td></tr>
-<tr><td><a href="#generate-selector"><code>generateSelector</code></a></td><td>If <code>true</code>, ignore the selector in each parent object and instead generate a unique selector that prevents overlap with other objects.</td></tr>
+<tr><td><a href="#generate-selector"><code>generateSelector</code></a></td><td>If <code>true</code>, ignore the selector in each parent object and instead generate a unique selector that prevents overlap with other objects. The default is <code>false</code>. If you do not set it to <code>true</code>, each parent object must have a valid <code>spec.selector</code>. See <a href="#label-selector">Label Selector</a>.</td></tr>
 <tr><td><a href="#hooks"><code>hooks</code></a></td><td>A set of lambda hooks for defining your controller's behavior.</td></tr>
 </tbody></table>
 <h2 id="parent-resource"><a class="header" href="#parent-resource">Parent Resource</a></h2>
@@ -259,17 +259,36 @@ objects, such as the Pods managed by a given ReplicaSet.</p>
 <p>The parent resource of a CompositeController is assumed to have a
 <code>spec.selector</code> that matches the form of <code>spec.selector</code> in built-in resources
 like Deployment and StatefulSet (with <code>matchLabels</code> and/or <code>matchExpressions</code>).</p>
-<p>If the parent object doesn't have this field, or it can't be parsed in the
-expected label selector format, the <a href="#sync-hook">sync hook</a> for
-that parent will fail, unless you are using <a href="#generate-selector">selector generation</a>.</p>
+<p>If <a href="#generate-selector"><code>generateSelector</code></a> is <code>false</code> or not set, the sync
+of a parent fails in these conditions:</p>
+<ul>
+<li>The parent has no <code>spec.selector</code>.</li>
+<li><code>spec.selector</code> has no <code>matchLabels</code> and no <code>matchExpressions</code>.
+Metacontroller does not accept an empty selector.
+An empty selector selects all objects.</li>
+<li>Metacontroller cannot parse <code>spec.selector</code>.</li>
+</ul>
+<p>Metacontroller then does not call the sync hook for this parent.
+It records a <code>Warning</code> event with the reason <code>SyncError</code> on the parent.</p>
+<p>If your controller has a <a href="#finalize-hook">finalize hook</a>, Metacontroller adds
+its finalizer to the parent before it reads the selector.
+Metacontroller cannot remove this finalizer while the selector is not valid.
+Thus a parent with a selector that is not valid stays pending deletion.
+To delete the parent, correct the selector, or remove the finalizer manually.</p>
 <p>The parent's label selector determines which child objects a given parent
 will try to manage, according to the <a href="https://github.com/kubernetes/community/blob/master/contributors/design-proposals/api-machinery/controller-ref.md#behavior">ControllerRef rules</a>.
 Metacontroller automatically handles orphaning and adoption for you,
 and will only send you the observed states of children you own.</p>
 <p>These rules imply:</p>
 <ul>
-<li><strong>Children you create must have labels that satisfy the parent's selector</strong>,
-or else they will be immediately orphaned and you'll never see them again.</li>
+<li><strong>Children you create must have labels that satisfy the parent's selector.</strong>
+If a child in the sync hook response does not satisfy the selector, the sync
+fails. The sync hook has already run at this time.
+Metacontroller does not create, update, or delete children of this parent.
+It does not update the parent <code>status</code>.
+It records a <code>Warning</code> event with the reason <code>SyncError</code> on the parent.
+Other changes of this sync can stay. For example, with a rolling update,
+Metacontroller can change ControllerRevisions before it finds the error.</li>
 <li>If other controllers or users create orphaned objects that match the parent's
 selector, Metacontroller will try to adopt them for you.</li>
 <li>If Metacontroller adopts an object, and you subsequently decline to list that
@@ -414,14 +433,25 @@ that points to the parent object's unique ID (<code>metadata.uid</code>).</li>
 &quot;imaginary&quot; label selector that points to the unique ID label that
 Metacontroller added to all your children.</li>
 </ul>
+<p>The label is <code>controller-uid: &lt;parent UID&gt;</code>.
+Metacontroller adds it only to a child that does not have the <code>controller-uid</code>
+label. If your sync hook sets this label, the value must be the parent UID.
+If the value is different, the child does not satisfy the selector.
+Then the sync fails.</p>
 <p>The end result is that you and the users of your API don't have to think about
 labels or selectors, similar to the Job API.
 The downside is that your API won't support all the same capabilities as
 built-in APIs.
 For example, with ReplicaSet or StatefulSet, you can delete the controller with
-<code>kubectl delete --cascade=false</code> to keep the Pods around, and later create a new
+<code>kubectl delete --cascade=orphan</code> to keep the Pods around, and later create a new
 controller with the same selector to adopt those existing Pods instead of making
 new ones from scratch.</p>
+<p>If <code>generateSelector</code> is <code>false</code> or not set, Metacontroller uses the
+<code>spec.selector</code> of each parent object. See <a href="#label-selector">Label Selector</a>.
+Metacontroller does not add labels to children.
+Your sync hook must set the labels on the children.
+The labels of ControllerRevisions also come from the parent.
+See <a href="./controllerrevision.html#labels">ControllerRevision labels</a>.</p>
 <h2 id="hooks"><a class="header" href="#hooks">Hooks</a></h2>
 <p>Within the CompositeController <code>spec</code>, the <code>hooks</code> field has the following subfields:</p>
 <table><thead><tr><th>Field</th><th>Description</th></tr></thead><tbody>

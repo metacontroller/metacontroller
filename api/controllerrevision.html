@@ -161,14 +161,20 @@ Metacontroller's ControllerRevisions:</p>
 </code></pre>
 <p>Each ControllerRevision's name is a combination of the name and API group
 (excluding the version suffix) of the resource that it's a revision of,
-as well as a hash that is deterministic yet unique (used only for idempotent
-creation, not for lookup).</p>
+as well as a hash that is deterministic yet unique.
+The hash comes from the parent UID and the <a href="#parent-patch">parent patch</a>.
+Metacontroller does not find revisions by name. It finds them with the parent
+label selector. The name makes the creation idempotent. Metacontroller also
+uses the name to adopt an orphan of the same parent. See <a href="#labels">Labels</a>.</p>
 <p>By default, ControllerRevisions belonging to a particular parent instance
 will get garbage-collected if the parent is deleted.
 However, it is possible to orphan ControllerRevisions during parent
 deletion, and then create a replacement parent to adopt them.
 ControllerRevisions are adopted based on the parent's label selector,
-the same way controllers like ReplicaSet adopt Pods.</p>
+the same way controllers like ReplicaSet adopt Pods.
+If <code>generateSelector</code> is <code>true</code>, a replacement parent cannot adopt them.
+The replacement parent has a new UID, so its selector does not match the
+<code>controller-uid</code> label of the old revisions.</p>
 <ul>
 <li><a href="#example">Example</a></li>
 <li><a href="#labels">Labels</a></li>
@@ -204,7 +210,7 @@ selector:</p>
 <ul>
 <li>If <code>generateSelector</code> is <code>true</code>, the revision gets the label
 <code>controller-uid: &lt;parent UID&gt;</code>.</li>
-<li>If <code>generateSelector</code> is <code>false</code>, the revision gets the labels from
+<li>If <code>generateSelector</code> is <code>false</code> or not set, the revision gets the labels from
 <code>spec.template.metadata.labels</code> and <code>spec.selector.matchLabels</code> of the
 parent.</li>
 </ul>
