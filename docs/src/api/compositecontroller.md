@@ -61,7 +61,7 @@ A CompositeController `spec` has the following fields:
 | [`parentResource`](#parent-resource) | A single resource rule specifying the parent resource. |
 | [`childResources`](#child-resources) | A list of resource rules specifying the child resources. |
 | [`resyncPeriodSeconds`](#resync-period) | How often, in seconds, you want every parent object to be resynced (sent to your hook), even if no changes are detected. |
-| [`generateSelector`](#generate-selector) | If `true`, ignore the selector in each parent object and instead generate a unique selector that prevents overlap with other objects. |
+| [`generateSelector`](#generate-selector) | If `true`, ignore the selector in each parent object and instead generate a unique selector that prevents overlap with other objects. The default is `false`. If you do not set it to `true`, each parent object must have a valid `spec.selector`. See [Label Selector](#label-selector). |
 | [`hooks`](#hooks) | A set of lambda hooks for defining your controller's behavior. |
 
 ## Parent Resource
@@ -99,9 +99,23 @@ The parent resource of a CompositeController is assumed to have a
 `spec.selector` that matches the form of `spec.selector` in built-in resources
 like Deployment and StatefulSet (with `matchLabels` and/or `matchExpressions`).
 
-If the parent object doesn't have this field, or it can't be parsed in the
-expected label selector format, the [sync hook](#sync-hook) for
-that parent will fail, unless you are using [selector generation](#generate-selector).
+If [`generateSelector`](#generate-selector) is `false` or not set, the sync
+of a parent fails in these conditions:
+
+* The parent has no `spec.selector`.
+* `spec.selector` has no `matchLabels` and no `matchExpressions`.
+  Metacontroller does not accept an empty selector.
+  An empty selector selects all objects.
+* Metacontroller cannot parse `spec.selector`.
+
+Metacontroller then does not call the sync hook for this parent.
+It records a `Warning` event with the reason `SyncError` on the parent.
+
+If your controller has a [finalize hook](#finalize-hook), Metacontroller adds
+its finalizer to the parent before it reads the selector.
+Metacontroller cannot remove this finalizer while the selector is not valid.
+Thus a parent with a selector that is not valid stays pending deletion.
+To delete the parent, correct the selector, or remove the finalizer manually.
 
 The parent's label selector determines which child objects a given parent
 will try to manage, according to the [ControllerRef rules][controller-ref].
@@ -110,8 +124,14 @@ and will only send you the observed states of children you own.
 
 These rules imply:
 
-* **Children you create must have labels that satisfy the parent's selector**,
-  or else they will be immediately orphaned and you'll never see them again.
+* **Children you create must have labels that satisfy the parent's selector.**
+  If a child in the sync hook response does not satisfy the selector, the sync
+  fails. The sync hook has already run at this time.
+  Metacontroller does not create, update, or delete children of this parent.
+  It does not update the parent `status`.
+  It records a `Warning` event with the reason `SyncError` on the parent.
+  Other changes of this sync can stay. For example, with a rolling update,
+  Metacontroller can change ControllerRevisions before it finds the error.
 * If other controllers or users create orphaned objects that match the parent's
   selector, Metacontroller will try to adopt them for you.
 * If Metacontroller adopts an object, and you subsequently decline to list that
@@ -297,14 +317,27 @@ definition, Metacontroller will do the following:
   "imaginary" label selector that points to the unique ID label that
   Metacontroller added to all your children.
 
+The label is `controller-uid: <parent UID>`.
+Metacontroller adds it only to a child that does not have the `controller-uid`
+label. If your sync hook sets this label, the value must be the parent UID.
+If the value is different, the child does not satisfy the selector.
+Then the sync fails.
+
 The end result is that you and the users of your API don't have to think about
 labels or selectors, similar to the Job API.
 The downside is that your API won't support all the same capabilities as
 built-in APIs.
 For example, with ReplicaSet or StatefulSet, you can delete the controller with
-`kubectl delete --cascade=false` to keep the Pods around, and later create a new
+`kubectl delete --cascade=orphan` to keep the Pods around, and later create a new
 controller with the same selector to adopt those existing Pods instead of making
 new ones from scratch.
+
+If `generateSelector` is `false` or not set, Metacontroller uses the
+`spec.selector` of each parent object. See [Label Selector](#label-selector).
+Metacontroller does not add labels to children.
+Your sync hook must set the labels on the children.
+The labels of ControllerRevisions also come from the parent.
+See [ControllerRevision labels](./controllerrevision.md#labels).
 
 [Job]: https://kubernetes.io/docs/concepts/workloads/controllers/jobs-run-to-completion/
 

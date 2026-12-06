@@ -63,7 +63,7 @@ selector:
 
 - If `generateSelector` is `true`, the revision gets the label
   `controller-uid: <parent UID>`.
-- If `generateSelector` is `false`, the revision gets the labels from
+- If `generateSelector` is `false` or not set, the revision gets the labels from
   `spec.template.metadata.labels` and `spec.selector.matchLabels` of the
   parent.
 
