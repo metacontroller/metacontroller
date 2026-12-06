@@ -338,7 +338,9 @@ func controllerRevisionHash(parentUID, patchData []byte) string {
 	hasher := sha1.New() // #nosec
 	// Add the parent UID since parent names can collide across resources.
 	// It doesn't matter that the UID won't match after adoption.
-	// This hash is only used for idempotent creation, not for lookup.
+	// claimRevisions finds revisions with the parent selector, not with the name.
+	// The name gives idempotent creation. adoptOrphanedRevision also uses the
+	// name, after an "already exists" error, to find an orphan of this parent.
 	hasher.Write([]byte(parentUID))
 	hasher.Write(patchData)
 	return hex.EncodeToString(hasher.Sum(nil))

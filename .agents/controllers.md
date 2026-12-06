@@ -112,8 +112,6 @@ Errors and requeue:
 ## KNOWN GAPS (TODO COMMENTS IN CODE)
 - v2 sync hooks and v2 customize hooks do not report Kubernetes events from
   the hook response. Do not assume that hook activity shows on the object.
-- `composite/controller.go`: a parent with `generateSelector: true` cannot be
-  found through the UID lookup.
 - `decorator/controller.go`: the controller syncs again after its own updates.
 
 Search for `TODO` in the file to find the exact place.

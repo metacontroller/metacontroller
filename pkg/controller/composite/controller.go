@@ -559,7 +559,9 @@ func (pc *parentController) findPotentialParents(child *unstructured.Unstructure
 
 	var matchingParents []*unstructured.Unstructured
 
-	// TODO if `generateSelector` is `true` - forbid, no way to find a parent via geUID
+	// If generateSelector is true, makeSelector selects by the controller-uid
+	// label. An orphan with this label matches only the parent with this UID.
+	// The informer has no index by parent UID. Thus we check each parent.
 	for _, parent := range parents {
 		selector, err := pc.makeSelector(parent, nil)
 		if err != nil || selector.Empty() {
