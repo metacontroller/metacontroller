@@ -72,6 +72,8 @@ Please follow [this guide](https://metacontroller.github.io/metacontroller/guide
   for bugs, feature requests, and proposals.
 * Join the [#metacontroller](https://kubernetes.slack.com/messages/metacontroller/)
   channel on [Kubernetes Slack](http://slack.kubernetes.io).
+* Do you use Metacontroller? Add your organization or project to
+  [ADOPTERS.md](ADOPTERS.md).
 
 ## Contributing
 
