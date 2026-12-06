@@ -1,3 +1,10 @@
+## [4.21.1](https://github.com/metacontroller/metacontroller/compare/v4.21.0...v4.21.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **ControllerRevision:** [#194](https://github.com/metacontroller/metacontroller/issues/194) - match revision labels to the parent selector ([#1358](https://github.com/metacontroller/metacontroller/issues/1358)) ([bae69f4](https://github.com/metacontroller/metacontroller/commit/bae69f4a1792f9c87fb4d8c964b5dd031192636c)) — @grzesuav
+
 # [4.21.0](https://github.com/metacontroller/metacontroller/compare/v4.20.0...v4.21.0) (2026-12-06)
 
 
