@@ -18,8 +18,11 @@ kubectl get controllerrevisions.metacontroller.k8s.io
 
 Each ControllerRevision's name is a combination of the name and API group
 (excluding the version suffix) of the resource that it's a revision of,
-as well as a hash that is deterministic yet unique (used only for idempotent
-creation, not for lookup).
+as well as a hash that is deterministic yet unique.
+The hash comes from the parent UID and the [parent patch](#parent-patch).
+Metacontroller does not find revisions by name. It finds them with the parent
+label selector. The name makes the creation idempotent. Metacontroller also
+uses the name to adopt an orphan of the same parent. See [Labels](#labels).
 
 By default, ControllerRevisions belonging to a particular parent instance
 will get garbage-collected if the parent is deleted.
@@ -27,6 +30,9 @@ However, it is possible to orphan ControllerRevisions during parent
 deletion, and then create a replacement parent to adopt them.
 ControllerRevisions are adopted based on the parent's label selector,
 the same way controllers like ReplicaSet adopt Pods.
+If `generateSelector` is `true`, a replacement parent cannot adopt them.
+The replacement parent has a new UID, so its selector does not match the
+`controller-uid` label of the old revisions.
 
 [[_TOC_]]
 
