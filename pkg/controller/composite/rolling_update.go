@@ -287,6 +287,11 @@ func (pc *parentController) syncRevisionClaims(parentRevisions []*parentRevision
 				continue
 			}
 
+			// Keep only the claims that are still valid. Without this, the
+			// revision keeps a claim for a child that the latest revision does
+			// not desire, and shouldContinueRolling finds no desired object
+			// for it.
+			ck.Names = names
 			children = append(children, ck)
 		}
 

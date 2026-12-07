@@ -107,8 +107,10 @@ func (f *Fixture) RunCompositeRollingUpdate(c RollingUpdateCase) {
 		if err := unstructured.SetNestedField(live.Object, "v2", "spec", "value"); err != nil {
 			return false, err
 		}
-		_, err = parentClient.Update(context.TODO(), live, metav1.UpdateOptions{})
-		return err == nil, nil
+		if _, err := parentClient.Update(context.TODO(), live, metav1.UpdateOptions{}); err != nil {
+			return false, err
+		}
+		return true, nil
 	})
 	if err != nil {
 		t.Fatalf("can't update parent: %v", err)

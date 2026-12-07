@@ -17,8 +17,11 @@ limitations under the License.
 package composite
 
 import (
+	"reflect"
 	"testing"
 
+	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+	"metacontroller/pkg/controller/common"
 	commonv1 "metacontroller/pkg/controller/common/api/v1"
 	commonv2 "metacontroller/pkg/controller/common/api/v2"
 
@@ -98,5 +101,51 @@ func TestFindObservedChild_whenChildIsNotObserved_returnsNil(t *testing.T) {
 
 	if got != nil {
 		t.Fatalf("expected nil, got %v", got)
+	}
+}
+
+// The latest revision claims children a and b, but the hook now returns only
+// a. An older revision claims a and c. Before the fix, the revisions kept all
+// old claims, and shouldContinueRolling called ApplyUpdate for child b with a
+// nil desired object.
+func TestSyncRevisionClaims_whenLatestRevisionDropsChild_removesClaim(t *testing.T) {
+	parent := newRollingTestObject("example.com/v1", "Parent", "ns", "parent")
+	childA := newRollingTestObject("example.com/v1", "Child", "ns", "a")
+	childB := newRollingTestObject("example.com/v1", "Child", "ns", "b")
+	childC := newRollingTestObject("example.com/v1", "Child", "ns", "c")
+	pc := &parentController{updateStrategy: updateStrategyMap{
+		claimMapKey("example.com", "Child"): {Method: v1alpha1.ChildUpdateRollingInPlace},
+	}}
+	latest := &parentRevision{
+		parent: parent,
+		revision: &v1alpha1.ControllerRevision{Children: []v1alpha1.ControllerRevisionChildren{
+			{APIGroup: "example.com", Kind: "Child", Names: []string{"a", "b"}},
+		}},
+		desiredChildMap: commonv1.MakeRelativeObjectMap(parent, []*unstructured.Unstructured{childA, childC}),
+	}
+	older := &parentRevision{
+		parent: parent,
+		revision: &v1alpha1.ControllerRevision{Children: []v1alpha1.ControllerRevisionChildren{
+			{APIGroup: "example.com", Kind: "Child", Names: []string{"a", "c"}},
+		}},
+	}
+	// Child a already matches the latest revision.
+	observedA, err := common.ApplyUpdate(childA, childA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{observedA, childB, childC})
+
+	pc.syncRevisionClaims([]*parentRevision{latest, older})
+	err = pc.shouldContinueRolling(latest, observed)
+
+	if got := latest.revision.Children[0].Names; !reflect.DeepEqual(got, []string{"a"}) {
+		t.Errorf("expected latest revision claims [a], got %v", got)
+	}
+	if got := older.revision.Children[0].Names; !reflect.DeepEqual(got, []string{"c"}) {
+		t.Errorf("expected older revision claims [c], got %v", got)
+	}
+	if err != nil {
+		t.Errorf("expected no error, got %v", err)
 	}
 }
