@@ -465,11 +465,17 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			// which can be disruptive for some resources like Jobs and Pods. If it does cause changes, we will proceed with the delete and recreate process as before.
 			equal, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
 			if err != nil {
-				if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-					// The child changed or is gone after we read it. The informer
-					// sends the new state, and the next sync uses it.
-					logging.Logger.Info("Not updating, child changed during dry run for server-side apply", "parent", op.parent, "child", op.desired)
+				if apierrors.IsNotFound(err) {
+					// The child is gone. The informer sends a delete event, and
+					// the next sync creates the child again.
+					logging.Logger.Info("Not updating, child deleted during dry run for server-side apply", "parent", op.parent, "child", op.desired)
 					return nil
+				}
+				if apierrors.IsConflict(err) {
+					// The child changed after we read it. The informer can filter
+					// the event, for example for a status change. Return an error.
+					// The work queue then tries the sync again after a delay.
+					return fmt.Errorf("child changed during dry run for server-side apply: %w", err)
 				}
 				if apierrors.IsBadRequest(err) || apierrors.IsForbidden(err) {
 					logging.Logger.Error(err, "Dry run failed due to bad request or forbidden error, this likely means the desired object is invalid or would be rejected by admission controllers, skipping update to avoid potential delete of existing child", "parent", op.parent, "child", op.desired)
@@ -486,7 +492,9 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 				return nil
 			}
 
-			err = h.childUpdateRecreate(ctx, op)
+			// The resourceVersion precondition stops the delete if another
+			// client changed the child after the dry run.
+			err = h.childUpdateRecreate(ctx, op, ssaRecreateDeleteOptions(op.observed))
 			if err != nil {
 				return err
 			}
@@ -554,13 +562,13 @@ func (h *baseApply) claimOwnership(op *ApplyOperation) {
 	op.desired.SetOwnerReferences(ownerRefs)
 }
 
-func (h *baseApply) childUpdateRecreate(ctx context.Context, op *ApplyOperation) error {
+func (h *baseApply) childUpdateRecreate(ctx context.Context, op *ApplyOperation, deleteOptions metav1.DeleteOptions) error {
 	// Delete the object (now) and recreate it (on the next sync).
 	logging.Logger.Info("Deleting for update", "parent", op.parent, "child", op.desired, "reason", "Recreate update strategy selected")
 	err := h.client.Namespace(op.desired.GetNamespace()).Delete(
 		ctx,
 		op.desired.GetName(),
-		childDeleteOptions(op.observed.GetUID(), nil),
+		deleteOptions,
 	)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -617,7 +625,7 @@ func (h *DynamicApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		case v1alpha1.ChildUpdateOnDelete, "":
 			return h.childUpdateOnDelete(ctx, op)
 		case v1alpha1.ChildUpdateRecreate, v1alpha1.ChildUpdateRollingRecreate:
-			return h.childUpdateRecreate(ctx, op)
+			return h.childUpdateRecreate(ctx, op, childDeleteOptions(op.observed.GetUID(), nil))
 		case v1alpha1.ChildUpdateInPlace, v1alpha1.ChildUpdateRollingInPlace:
 			// Update the object in-place.
 			logging.Logger.Info("Updating", "parent", op.parent, "child", op.desired, "reason", "InPlace update strategy selected")

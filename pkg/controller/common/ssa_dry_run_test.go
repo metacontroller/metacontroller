@@ -18,6 +18,7 @@ package common
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	dynamicclientset "metacontroller/pkg/dynamic/clientset"
@@ -43,14 +44,17 @@ var ssaTestOptions = &ApplyOptions{
 }
 
 // ssaTestFixture has a fake client. The fake client answers each patch
-// request with the result of patchResult, and counts the requests.
+// request with the result of patchResult, and counts the requests. It answers
+// each delete request with deleteErr, and keeps the delete options.
 type ssaTestFixture struct {
-	client      *dynamicclientset.ResourceClient
-	patchCount  int
-	dryRunCount int
-	lastPatch   []byte
-	deleted     bool
-	patchResult func() (*unstructured.Unstructured, error)
+	client        *dynamicclientset.ResourceClient
+	patchCount    int
+	dryRunCount   int
+	lastPatch     []byte
+	deleted       bool
+	deleteOptions metav1.DeleteOptions
+	deleteErr     error
+	patchResult   func() (*unstructured.Unstructured, error)
 }
 
 func newSSATestFixture(t *testing.T) *ssaTestFixture {
@@ -69,9 +73,12 @@ func newSSATestFixture(t *testing.T) *ssaTestFixture {
 		result, err := f.patchResult()
 		return true, result, err
 	})
-	simpleDynClient.PrependReactor("delete", "*", func(clientgotesting.Action) (bool, runtime.Object, error) {
+	simpleDynClient.PrependReactor("delete", "*", func(action clientgotesting.Action) (bool, runtime.Object, error) {
 		f.deleted = true
-		return true, nil, nil
+		if deleteAction, ok := action.(clientgotesting.DeleteActionImpl); ok {
+			f.deleteOptions = deleteAction.DeleteOptions
+		}
+		return true, nil, f.deleteErr
 	})
 	resourceMap := NewFakeResourceMap(NewFakeClientsetWithResources(NewDefaultAPIResourceList()))
 	clientset := NewClientset(NewDefaultRestConfig(), resourceMap, simpleDynClient)
@@ -238,7 +245,10 @@ func TestServerSideApply_whenRecreateAndDryRunChangesChild_deletesChild(t *testi
 	}
 }
 
-func TestServerSideApply_whenRecreateAndDryRunConflicts_doesNotDeleteChild(t *testing.T) {
+// A Conflict error goes back to the work queue. The work queue then tries the
+// sync again after a delay. The informer can filter the event of the change,
+// so Metacontroller must not wait for it.
+func TestServerSideApply_whenRecreateAndDryRunConflicts_returnsErrorAndDoesNotDeleteChild(t *testing.T) {
 	f := newSSATestFixture(t)
 	parent := newTestParent()
 	desired := newDesiredChild("child-recreate-conflict", "new")
@@ -259,10 +269,48 @@ func TestServerSideApply_whenRecreateAndDryRunConflicts_doesNotDeleteChild(t *te
 		desired:        desired,
 	})
 
-	if err != nil {
-		t.Fatal(err)
+	if !apierrors.IsConflict(errors.Unwrap(err)) {
+		t.Errorf("expected a wrapped Conflict error, got %v", err)
 	}
 	if f.deleted {
 		t.Error("expected no delete when the child changed during the dry-run")
+	}
+	if lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired)) != nil {
+		t.Error("expected no cache entry when the child changed during the dry-run")
+	}
+}
+
+// Another client changes the child after the dry run and before the delete.
+// The resourceVersion precondition makes the API server return a Conflict
+// error. Metacontroller must not delete the new version of the child.
+func TestServerSideApply_whenRecreateAndChildChangesBeforeDelete_returnsConflictError(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-delete-conflict", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-delete-conflict", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	f.deleteErr = apierrors.NewConflict(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), nil)
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRecreateStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired,
+	})
+
+	if !apierrors.IsConflict(err) {
+		t.Errorf("expected a Conflict error, got %v", err)
+	}
+	preconditions := f.deleteOptions.Preconditions
+	if preconditions == nil || preconditions.ResourceVersion == nil || *preconditions.ResourceVersion != observed.GetResourceVersion() {
+		t.Errorf("expected resourceVersion precondition %q in the delete request, got %+v", observed.GetResourceVersion(), preconditions)
+	}
+	if preconditions == nil || preconditions.UID == nil || *preconditions.UID != observed.GetUID() {
+		t.Errorf("expected UID precondition %q in the delete request, got %+v", observed.GetUID(), preconditions)
 	}
 }
