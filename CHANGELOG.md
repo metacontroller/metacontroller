@@ -1,3 +1,10 @@
+## [4.21.2](https://github.com/metacontroller/metacontroller/compare/v4.21.1...v4.21.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **controller:** [#1327](https://github.com/metacontroller/metacontroller/issues/1327) - log ignored status changes only for managed children ([#1364](https://github.com/metacontroller/metacontroller/issues/1364)) ([5d72fac](https://github.com/metacontroller/metacontroller/commit/5d72fac519ff06d1ee11b4bcb54d9397e49a418f)) — @grzesuav
+
 ## [4.21.1](https://github.com/metacontroller/metacontroller/compare/v4.21.0...v4.21.1) (2026-12-06)
 
 
