@@ -22,6 +22,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -372,7 +373,7 @@ func TestNewChildUpdateHandler_whenStatusChangeIgnoredAndParentKnown_logsMessage
 
 	handler(old, cur)
 
-	assert.Len(t, *messages, 1)
+	require.Len(t, *messages, 1)
 	assert.Contains(t, (*messages)[0], "Ignore a status change of a child")
 }
 
