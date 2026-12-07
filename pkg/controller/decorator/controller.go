@@ -297,7 +297,7 @@ func (c *decoratorController) Start() {
 		// reads the children from the cache.
 		_, err := informer.Informer().AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
 			AddFunc:    dynamicinformer.SkipInitialList(c.onChildAdd),
-			UpdateFunc: common.NewChildUpdateHandler(c.ignoresStatusChanges(gvr), c.onChildAdd, c.logger),
+			UpdateFunc: common.NewChildUpdateHandler(c.ignoresStatusChanges(gvr), c.onChildAdd, c.hasKnownParent, c.logger),
 			DeleteFunc: c.onChildDelete,
 		})
 		if err != nil {

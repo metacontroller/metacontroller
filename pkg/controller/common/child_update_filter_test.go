@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -293,6 +294,18 @@ func recordChanges() (func(obj interface{}), *int) {
 	return func(interface{}) { calls++ }, &calls
 }
 
+func noKnownParent(*unstructured.Unstructured) bool { return false }
+
+// recordLogs returns a logger with the given verbosity and a pointer to the
+// messages that it writes.
+func recordLogs(verbosity int) (logr.Logger, *[]string) {
+	messages := []string{}
+	logger := funcr.New(func(prefix, args string) {
+		messages = append(messages, args)
+	}, funcr.Options{Verbosity: verbosity})
+	return logger, &messages
+}
+
 func newStatusUpdate() (*unstructured.Unstructured, *unstructured.Unstructured) {
 	old := newFilterTestChild()
 	cur := nextVersion(old)
@@ -302,7 +315,7 @@ func newStatusUpdate() (*unstructured.Unstructured, *unstructured.Unstructured) 
 
 func TestNewChildUpdateHandler_whenIgnoreAndOnlyStatusChanged_doesNotCallOnChange(t *testing.T) {
 	onChange, calls := recordChanges()
-	handler := NewChildUpdateHandler(true, onChange, logr.Discard())
+	handler := NewChildUpdateHandler(true, onChange, noKnownParent, logr.Discard())
 	old, cur := newStatusUpdate()
 
 	handler(old, cur)
@@ -312,7 +325,7 @@ func TestNewChildUpdateHandler_whenIgnoreAndOnlyStatusChanged_doesNotCallOnChang
 
 func TestNewChildUpdateHandler_whenIgnoreAndSpecChanged_callsOnChange(t *testing.T) {
 	onChange, calls := recordChanges()
-	handler := NewChildUpdateHandler(true, onChange, logr.Discard())
+	handler := NewChildUpdateHandler(true, onChange, noKnownParent, logr.Discard())
 	old := newFilterTestChild()
 	cur := nextVersion(old)
 	_ = unstructured.SetNestedField(cur.Object, int64(5), "spec", "maxReplicas")
@@ -324,7 +337,7 @@ func TestNewChildUpdateHandler_whenIgnoreAndSpecChanged_callsOnChange(t *testing
 
 func TestNewChildUpdateHandler_whenNotIgnoreAndOnlyStatusChanged_callsOnChange(t *testing.T) {
 	onChange, calls := recordChanges()
-	handler := NewChildUpdateHandler(false, onChange, logr.Discard())
+	handler := NewChildUpdateHandler(false, onChange, noKnownParent, logr.Discard())
 	old, cur := newStatusUpdate()
 
 	handler(old, cur)
@@ -334,7 +347,7 @@ func TestNewChildUpdateHandler_whenNotIgnoreAndOnlyStatusChanged_callsOnChange(t
 
 func TestNewChildUpdateHandler_whenResourceVersionIsSame_doesNotCallOnChange(t *testing.T) {
 	onChange, calls := recordChanges()
-	handler := NewChildUpdateHandler(false, onChange, logr.Discard())
+	handler := NewChildUpdateHandler(false, onChange, noKnownParent, logr.Discard())
 	old := newFilterTestChild()
 
 	handler(old, old.DeepCopy())
@@ -344,9 +357,50 @@ func TestNewChildUpdateHandler_whenResourceVersionIsSame_doesNotCallOnChange(t *
 
 func TestNewChildUpdateHandler_whenObjectIsNotUnstructured_doesNotCallOnChange(t *testing.T) {
 	onChange, calls := recordChanges()
-	handler := NewChildUpdateHandler(false, onChange, logr.Discard())
+	handler := NewChildUpdateHandler(false, onChange, noKnownParent, logr.Discard())
 
 	handler("old", "cur")
 
 	assert.Equal(t, 0, *calls)
+}
+
+func TestNewChildUpdateHandler_whenStatusChangeIgnoredAndParentKnown_logsMessage(t *testing.T) {
+	onChange, _ := recordChanges()
+	logger, messages := recordLogs(5)
+	handler := NewChildUpdateHandler(true, onChange, func(*unstructured.Unstructured) bool { return true }, logger)
+	old, cur := newStatusUpdate()
+
+	handler(old, cur)
+
+	assert.Len(t, *messages, 1)
+	assert.Contains(t, (*messages)[0], "Ignore a status change of a child")
+}
+
+func TestNewChildUpdateHandler_whenStatusChangeIgnoredAndParentNotKnown_doesNotLog(t *testing.T) {
+	onChange, calls := recordChanges()
+	logger, messages := recordLogs(5)
+	handler := NewChildUpdateHandler(true, onChange, noKnownParent, logger)
+	old, cur := newStatusUpdate()
+
+	handler(old, cur)
+
+	assert.Empty(t, *messages)
+	assert.Equal(t, 0, *calls)
+}
+
+func TestNewChildUpdateHandler_whenLogLevelDisabled_doesNotCallHasKnownParent(t *testing.T) {
+	onChange, _ := recordChanges()
+	parentChecks := 0
+	hasKnownParent := func(*unstructured.Unstructured) bool {
+		parentChecks++
+		return true
+	}
+	logger, messages := recordLogs(4)
+	handler := NewChildUpdateHandler(true, onChange, hasKnownParent, logger)
+	old, cur := newStatusUpdate()
+
+	handler(old, cur)
+
+	assert.Equal(t, 0, parentChecks)
+	assert.Empty(t, *messages)
 }

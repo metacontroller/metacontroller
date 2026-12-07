@@ -17,6 +17,8 @@ limitations under the License.
 package decorator
 
 import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"metacontroller/pkg/controller/common"
@@ -33,4 +35,11 @@ func (c *decoratorController) ignoresStatusChanges(gvr schema.GroupVersionResour
 		})
 	}
 	return common.IgnoresStatusChanges(gvr, rules)
+}
+
+// hasKnownParent returns true if the controllerRef of child points to a parent
+// of this controller.
+func (c *decoratorController) hasKnownParent(child *unstructured.Unstructured) bool {
+	controllerRef := metav1.GetControllerOf(child)
+	return controllerRef != nil && c.resolveControllerRef(child.GetNamespace(), controllerRef) != nil
 }
