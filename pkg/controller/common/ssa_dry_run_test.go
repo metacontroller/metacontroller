@@ -1,0 +1,268 @@
+/*
+Copyright 2026 Metacontroller authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package common
+
+import (
+	"context"
+	"testing"
+
+	dynamicclientset "metacontroller/pkg/dynamic/clientset"
+	. "metacontroller/pkg/internal/testutils/common"
+	. "metacontroller/pkg/internal/testutils/dynamic/clientset"
+	. "metacontroller/pkg/internal/testutils/dynamic/discovery"
+	"metacontroller/pkg/logging"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic/fake"
+	clientgotesting "k8s.io/client-go/testing"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+)
+
+var ssaTestOptions = &ApplyOptions{
+	Strategy:     ApplyStrategyServerSideApply,
+	FieldManager: "metacontroller",
+}
+
+// ssaTestFixture has a fake client. The fake client answers each patch
+// request with the result of patchResult, and counts the requests.
+type ssaTestFixture struct {
+	client      *dynamicclientset.ResourceClient
+	patchCount  int
+	dryRunCount int
+	lastPatch   []byte
+	deleted     bool
+	patchResult func() (*unstructured.Unstructured, error)
+}
+
+func newSSATestFixture(t *testing.T) *ssaTestFixture {
+	t.Helper()
+	logging.InitLogging(&zap.Options{})
+	f := &ssaTestFixture{}
+	simpleDynClient := fake.NewSimpleDynamicClient(scheme)
+	simpleDynClient.PrependReactor("patch", "*", func(action clientgotesting.Action) (bool, runtime.Object, error) {
+		f.patchCount++
+		if patch, ok := action.(clientgotesting.PatchActionImpl); ok {
+			f.lastPatch = patch.GetPatch()
+			if len(patch.PatchOptions.DryRun) > 0 {
+				f.dryRunCount++
+			}
+		}
+		result, err := f.patchResult()
+		return true, result, err
+	})
+	simpleDynClient.PrependReactor("delete", "*", func(clientgotesting.Action) (bool, runtime.Object, error) {
+		f.deleted = true
+		return true, nil, nil
+	})
+	resourceMap := NewFakeResourceMap(NewFakeClientsetWithResources(NewDefaultAPIResourceList()))
+	clientset := NewClientset(NewDefaultRestConfig(), resourceMap, simpleDynClient)
+	client, err := clientset.Kind(TestAPIVersion, TestKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.client = client
+	return f
+}
+
+func newTestParent() *unstructured.Unstructured {
+	parent := NewUnstructured("parentgroup/v1", "Parent", TestNamespace, "parent")
+	parent.SetUID("parent-uid")
+	return parent
+}
+
+// newDesiredChild returns a child as a hook sends it.
+func newDesiredChild(name, value string) *unstructured.Unstructured {
+	child := NewUnstructured(TestAPIVersion, TestKind, TestNamespace, name)
+	child.Object["spec"] = map[string]interface{}{"key": value}
+	return child
+}
+
+// newObservedChild returns the child as the API server stores it after a
+// server-side apply of desired.
+func newObservedChild(parent, desired *unstructured.Unstructured, generation int64) *unstructured.Unstructured {
+	observed := desired.DeepCopy()
+	observed.SetOwnerReferences([]metav1.OwnerReference{*MakeControllerRef(parent)})
+	observed.SetUID(types.UID(desired.GetName() + "-uid"))
+	observed.SetGeneration(generation)
+	observed.SetResourceVersion("10")
+	observed.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "metacontroller", Operation: metav1.ManagedFieldsOperationApply}})
+	return observed
+}
+
+func cleanupCacheEntry(t *testing.T, client *dynamicclientset.ResourceClient, obj *unstructured.Unstructured) {
+	t.Helper()
+	t.Cleanup(func() {
+		lastUpdatedCache.Delete(lastUpdateCacheKey(client, obj))
+	})
+}
+
+func TestSSADryRunMatches_whenResultIsEqual_returnsTrue(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-equal", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+
+	equal, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !equal {
+		t.Error("expected true")
+	}
+	if f.dryRunCount != 1 {
+		t.Errorf("expected 1 dry-run request, got %d", f.dryRunCount)
+	}
+}
+
+// A dry-run that changes the spec returns a new generation. This is not an
+// error: it shows that the child changes.
+func TestSSADryRunMatches_whenDryRunChangesChild_returnsFalse(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-diff", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-diff", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+
+	equal, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if equal {
+		t.Error("expected false")
+	}
+}
+
+func TestSSADryRunMatches_whenCalled_sendsResourceVersionAsPrecondition(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-precondition", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+
+	if _, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired); err != nil {
+		t.Fatal(err)
+	}
+
+	sent := &unstructured.Unstructured{}
+	if err := sent.UnmarshalJSON(f.lastPatch); err != nil {
+		t.Fatal(err)
+	}
+	if sent.GetResourceVersion() != observed.GetResourceVersion() {
+		t.Errorf("expected resourceVersion %q in the dry-run request, got %q", observed.GetResourceVersion(), sent.GetResourceVersion())
+	}
+	if desired.GetResourceVersion() != "" {
+		t.Error("expected no change to the desired object")
+	}
+}
+
+func TestSSADryRunMatches_whenConflict_returnsConflictError(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-conflict", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewConflict(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), nil)
+	}
+
+	_, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired)
+
+	if !apierrors.IsConflict(err) {
+		t.Errorf("expected a Conflict error, got %v", err)
+	}
+}
+
+func TestSSADryRunMatches_whenUIDChanges_returnsError(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-uid", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		other := observed.DeepCopy()
+		other.SetUID("other-uid")
+		return other, nil
+	}
+
+	if _, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired); err == nil {
+		t.Error("expected an error when the UID changes")
+	}
+}
+
+// Before the fix, the dry-run result had a new generation, and Metacontroller
+// returned an error instead of the recreate.
+func TestServerSideApply_whenRecreateAndDryRunChangesChild_deletesChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRecreateStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.deleted {
+		t.Error("expected a delete of the child for the recreate")
+	}
+}
+
+func TestServerSideApply_whenRecreateAndDryRunConflicts_doesNotDeleteChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-conflict", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-conflict", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewConflict(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), nil)
+	}
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRecreateStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.deleted {
+		t.Error("expected no delete when the child changed during the dry-run")
+	}
+}

@@ -463,12 +463,14 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		case v1alpha1.ChildUpdateRecreate, v1alpha1.ChildUpdateRollingRecreate:
 			// run a dry run with server-side apply to check if the update would cause any changes. If it doesn't cause any changes, we can skip the delete and recreate process
 			// which can be disruptive for some resources like Jobs and Pods. If it does cause changes, we will proceed with the delete and recreate process as before.
-			dryRunPatched, err := h.client.Namespace(op.desired.GetNamespace()).Patch(ctx, op.desired.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
-				FieldManager: h.ssaOptions.FieldManager,
-				Force:        ptr.To(true),
-				DryRun:       []string{metav1.DryRunAll},
-			})
+			equal, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
 			if err != nil {
+				if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+					// The child changed or is gone after we read it. The informer
+					// sends the new state, and the next sync uses it.
+					logging.Logger.Info("Not updating, child changed during dry run for server-side apply", "parent", op.parent, "child", op.desired)
+					return nil
+				}
 				if apierrors.IsBadRequest(err) || apierrors.IsForbidden(err) {
 					logging.Logger.Error(err, "Dry run failed due to bad request or forbidden error, this likely means the desired object is invalid or would be rejected by admission controllers, skipping update to avoid potential delete of existing child", "parent", op.parent, "child", op.desired)
 					storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
@@ -478,14 +480,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 				return fmt.Errorf("dry run failed for server-side apply: %w", err)
 			}
 
-			// check if the generation has changed, if it has changed, it means the object was updated after we read it, we should log that as error
-			// and retry on next reconciliation loop since it is possible that we
-			// we would recreate the object, even though we shouldn't
-			if op.observed.GetGeneration() != dryRunPatched.GetGeneration() || op.observed.GetUID() != dryRunPatched.GetUID() {
-				return fmt.Errorf("generation or UID changed during dry run for server-side apply, expected generation %d and UID %s but got generation %d and UID %s, this likely means the object was updated after we read it, retrying on next reconciliation loop to avoid unnecessary delete and recreate", op.observed.GetGeneration(), op.observed.GetUID(), dryRunPatched.GetGeneration(), dryRunPatched.GetUID())
-			}
-
-			if DeepEqual(sanitizeForSSACompare(dryRunPatched).UnstructuredContent(), sanitizeForSSACompare(op.observed).UnstructuredContent()) {
+			if equal {
 				logging.Logger.Info("Skipping delete and recreate, no changes detected in dry run", "parent", op.parent, "child", op.desired)
 				storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
 				return nil
