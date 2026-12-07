@@ -1,3 +1,10 @@
+## [4.21.3](https://github.com/metacontroller/metacontroller/compare/v4.21.2...v4.21.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **rollout:** find namespaced children in a rolling update ([#1365](https://github.com/metacontroller/metacontroller/issues/1365)) ([22d1fe4](https://github.com/metacontroller/metacontroller/commit/22d1fe4456416b34da7ae1ac1ac2f9419817f23e)) — @grzesuav
+
 ## [4.21.2](https://github.com/metacontroller/metacontroller/compare/v4.21.1...v4.21.2) (2026-12-07)
 
 
