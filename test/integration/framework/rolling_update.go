@@ -48,6 +48,8 @@ type RollingUpdateCase struct {
 	KindPrefix string
 	// Method is the update method of the children.
 	Method v1alpha1.ChildUpdateMethod
+	// GenerateSelector sets spec.generateSelector of the CompositeController.
+	GenerateSelector bool
 }
 
 // RunCompositeRollingUpdate tests a rolling update of a CompositeController
@@ -163,6 +165,7 @@ func (f *Fixture) createRollingUpdateController(name, hookURL string, parentCRD,
 		Spec: v1alpha1.CompositeControllerSpec{
 			// A long resync period makes sure that only changes start a sync.
 			ResyncPeriodSeconds: ptr.To[int32](3600),
+			GenerateSelector:    ptr.To(c.GenerateSelector),
 			ParentResource:      v1alpha1.CompositeControllerParentResourceRule{ResourceRule: *CRDResourceRule(parentCRD)},
 			ChildResources: []v1alpha1.CompositeControllerChildResourceRule{{
 				ResourceRule:   *CRDResourceRule(childCRD),

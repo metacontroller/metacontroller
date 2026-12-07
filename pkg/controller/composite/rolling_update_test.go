@@ -182,3 +182,30 @@ func TestShouldContinueRolling_whenChildIsTerminating_returnsError(t *testing.T)
 		t.Fatalf("expected a 'being deleted' error, got %v", err)
 	}
 }
+
+func TestAddControllerUIDLabel_whenChildHasNoLabel_addsParentUID(t *testing.T) {
+	parent := newRollingTestObject("example.com/v1", "Parent", "ns", "parent")
+	parent.SetUID("parent-uid")
+	child := newRollingTestObject("example.com/v1", "Child", "ns", "child")
+	child.SetLabels(map[string]string{"app": "test"})
+
+	addControllerUIDLabel(parent, []*unstructured.Unstructured{child})
+
+	want := map[string]string{"app": "test", "controller-uid": "parent-uid"}
+	if got := child.GetLabels(); !reflect.DeepEqual(got, want) {
+		t.Errorf("expected labels %v, got %v", want, got)
+	}
+}
+
+func TestAddControllerUIDLabel_whenChildHasLabel_keepsValue(t *testing.T) {
+	parent := newRollingTestObject("example.com/v1", "Parent", "ns", "parent")
+	parent.SetUID("parent-uid")
+	child := newRollingTestObject("example.com/v1", "Child", "ns", "child")
+	child.SetLabels(map[string]string{"controller-uid": "other"})
+
+	addControllerUIDLabel(parent, []*unstructured.Unstructured{child})
+
+	if got := child.GetLabels()["controller-uid"]; got != "other" {
+		t.Errorf("expected controller-uid %q, got %q", "other", got)
+	}
+}
