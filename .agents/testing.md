@@ -96,6 +96,7 @@ Framework files in `test/integration/framework/`:
 | `webhook.go` | `ServeWebhook` |
 | `secret.go` | Secrets for the authorization suites |
 | `finalizer.go` | `RunFinalizerCleanupOnDelete`, `RunFinalizerCleanupNotInOperation`; shared tests for the two controller kinds |
+| `rolling_update.go` | `RunCompositeRollingUpdate`: a rolling update of three namespaced children. |
 | `spec_change.go` | `RunSpecChangeCleanup`: the end-to-end test of the cleanup after a change of the parent resource. Both controller kinds share it. The unit tests in `pkg/controller/common/finalizer` and in the two `metacontroller_test.go` files cover the other rules. |
 
 Pattern for a new test (see `test/integration/composite/composite_v2_test.go`):

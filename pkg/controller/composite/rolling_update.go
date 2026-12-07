@@ -63,7 +63,7 @@ func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision,
 			}
 			// This child is claimed by another revision, but if it already matches
 			// the desired state in the latest revision, we can move it immediately.
-			child := observedChildren.FindGroupKindName(gvk.GroupKind(), name)
+			child := findObservedChild(observedChildren, latest.parent, gvk.GroupKind(), name)
 			if child == nil {
 				// The child wasn't observed, so we don't know if it'll match latest.
 				continue
@@ -173,7 +173,7 @@ func (pc *parentController) shouldContinueRolling(latest *parentRevision, observ
 			groupKind := schema.GroupKind{
 				Group: ck.APIGroup,
 				Kind:  ck.Kind}
-			child := observedChildren.FindGroupKindName(groupKind, name)
+			child := findObservedChild(observedChildren, latest.parent, groupKind, name)
 			if child == nil {
 				// We didn't observe this child at all, so it's not happy.
 				return fmt.Errorf("missing child %v %v", ck.Kind, name)
@@ -213,6 +213,22 @@ func (pc *parentController) shouldContinueRolling(latest *parentRevision, observ
 				return fmt.Errorf("child %v %v failed status check: %w", ck.Kind, name, err)
 			}
 		}
+	}
+	return nil
+}
+
+// findObservedChild returns the observed child with the given name. A
+// ControllerRevision and the desired children use names relative to the
+// parent: a child in the namespace of a namespaced parent has no namespace
+// prefix. The observed children map uses "<namespace>/<name>" for each
+// namespaced child. The function first tries the name without a namespace.
+// Then it tries the name with the namespace of the parent.
+func findObservedChild(observedChildren api.ObjectMap, parent *unstructured.Unstructured, groupKind schema.GroupKind, name string) *unstructured.Unstructured {
+	if child := observedChildren.FindGroupKindName(groupKind, name); child != nil {
+		return child
+	}
+	if namespace := parent.GetNamespace(); namespace != "" {
+		return observedChildren.FindGroupKindName(groupKind, namespace+"/"+name)
 	}
 	return nil
 }
