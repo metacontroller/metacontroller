@@ -250,10 +250,20 @@ these values:
 
 During a rolling update, Metacontroller sets the condition `Updated` in the
 parent status. The condition is `True` with reason `OnLatestRevision` only
-when all rolling children are updated, no rolling child is being deleted, and
-all rolling children pass the [status checks](#child-update-status-checks).
-Otherwise, the condition is `False` with reason `RolloutProgressing` or
-`RolloutWaiting`.
+when all of these statements are true:
+
+- Every rolling child is updated.
+- No rolling child is being deleted.
+- Every rolling child passes the [status checks](#child-update-status-checks).
+
+Otherwise, the condition is `False`. The reason is `RolloutProgressing`
+or `RolloutWaiting`.
+
+These checks apply to the rolling children that the latest revision desires.
+These are the children in the latest sync hook response. A child that the
+latest sync hook response does not return is not in the desired state. An
+example is a child that a scale-down removes. Such a child does not keep the
+condition `False` while it is being deleted.
 
 ### Child Update Status Checks
 
