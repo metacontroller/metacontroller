@@ -296,7 +296,7 @@ func (pc *parentController) Start() {
 		// orphan would cost one search through all parents.
 		_, err := childInformer.Informer().AddEventHandler(cache.ResourceEventHandlerDetailedFuncs{
 			AddFunc:    dynamicinformer.SkipInitialList(pc.onChildAdd),
-			UpdateFunc: common.NewChildUpdateHandler(pc.ignoresStatusChanges(gvr), pc.onChildAdd, pc.logger),
+			UpdateFunc: common.NewChildUpdateHandler(pc.ignoresStatusChanges(gvr), pc.onChildAdd, pc.hasKnownParent, pc.logger),
 			DeleteFunc: pc.onChildDelete,
 		})
 		if err != nil {

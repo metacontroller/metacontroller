@@ -17,6 +17,8 @@ limitations under the License.
 package composite
 
 import (
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
@@ -68,4 +70,12 @@ func updateReadsChildStatus(strategy *v1alpha1.CompositeControllerChildUpdateStr
 	default:
 		return false
 	}
+}
+
+// hasKnownParent returns true if the controllerRef of child points to a parent
+// of this controller. It returns false for an orphan child. It does not search
+// for a parent that can adopt the child, because that search is expensive.
+func (pc *parentController) hasKnownParent(child *unstructured.Unstructured) bool {
+	controllerRef := metav1.GetControllerOf(child)
+	return controllerRef != nil && pc.resolveControllerRef(child.GetNamespace(), controllerRef) != nil
 }

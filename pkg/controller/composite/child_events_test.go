@@ -17,13 +17,19 @@ package composite
 
 import (
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic/fake"
 	"k8s.io/utils/ptr"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+	. "metacontroller/pkg/internal/testutils/common"
 )
 
 func newStatusChangeTestController(rules ...v1alpha1.CompositeControllerChildResourceRule) *parentController {
@@ -119,4 +125,72 @@ func TestIgnoresStatusChanges_whenOtherResourceHasNotAllowedRule_logsNothing(t *
 	assert.Equal(t, 0, configMapsMessages)
 	assert.False(t, hpaResult)
 	assert.Len(t, messages, 1)
+}
+
+func newHasKnownParentTestChild(ownerReferences ...metav1.OwnerReference) *unstructured.Unstructured {
+	child := &unstructured.Unstructured{}
+	child.SetAPIVersion("autoscaling/v2")
+	child.SetKind("HorizontalPodAutoscaler")
+	child.SetNamespace(TestNamespace)
+	child.SetName("child")
+	child.SetOwnerReferences(ownerReferences)
+	return child
+}
+
+func TestHasKnownParent_whenChildHasNoControllerRef_returnsFalse(t *testing.T) {
+	pc := &parentController{parentResource: &DefaultApiResource}
+
+	result := pc.hasKnownParent(newHasKnownParentTestChild())
+
+	assert.False(t, result)
+}
+
+func TestHasKnownParent_whenControllerRefIsForOtherGroup_returnsFalse(t *testing.T) {
+	pc := &parentController{parentResource: &DefaultApiResource}
+	controllerRef := metav1.OwnerReference{APIVersion: "apps/v1", Kind: TestKind, Name: TestName, Controller: ptr.To(true)}
+
+	result := pc.hasKnownParent(newHasKnownParentTestChild(controllerRef))
+
+	assert.False(t, result)
+}
+
+func TestHasKnownParent_whenControllerRefIsForOtherKind_returnsFalse(t *testing.T) {
+	pc := &parentController{parentResource: &DefaultApiResource}
+	controllerRef := metav1.OwnerReference{APIVersion: TestAPIVersion, Kind: "OtherKind", Name: TestName, Controller: ptr.To(true)}
+
+	result := pc.hasKnownParent(newHasKnownParentTestChild(controllerRef))
+
+	assert.False(t, result)
+}
+
+// newHasKnownParentTestController returns a controller with one parent in the
+// parent informer. The parent has the name TestName and no UID. The cleanup
+// stops the informer before the next test starts. If the informer runs, its
+// log calls race with the logging setup of other tests.
+func newHasKnownParentTestController(t *testing.T) *parentController {
+	//nolint:dogsled // The test needs only the parent informer.
+	_, _, _, _, parentInformer := newDefaultControllerClientsAndInformers(func(*fake.FakeDynamicClient) {}, true)
+	t.Cleanup(func() {
+		parentInformer.Close()
+		require.Eventually(t, parentInformer.Informer().IsStopped, 5*time.Second, 10*time.Millisecond)
+	})
+	return &parentController{parentResource: &DefaultApiResource, parentInformer: parentInformer}
+}
+
+func TestHasKnownParent_whenControllerRefPointsToParent_returnsTrue(t *testing.T) {
+	pc := newHasKnownParentTestController(t)
+	controllerRef := metav1.OwnerReference{APIVersion: TestAPIVersion, Kind: TestKind, Name: TestName, Controller: ptr.To(true)}
+
+	result := pc.hasKnownParent(newHasKnownParentTestChild(controllerRef))
+
+	assert.True(t, result)
+}
+
+func TestHasKnownParent_whenControllerRefHasOtherUID_returnsFalse(t *testing.T) {
+	pc := newHasKnownParentTestController(t)
+	controllerRef := metav1.OwnerReference{APIVersion: TestAPIVersion, Kind: TestKind, Name: TestName, UID: "other", Controller: ptr.To(true)}
+
+	result := pc.hasKnownParent(newHasKnownParentTestChild(controllerRef))
+
+	assert.False(t, result)
 }

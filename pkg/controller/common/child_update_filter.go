@@ -127,7 +127,18 @@ func RuleMatchesResource(rule v1alpha1.ResourceRule, gvr schema.GroupVersionReso
 // onChange when the resourceVersion did not change, for example on a resync.
 // If ignoreStatusChanges is true, it also does not call onChange when only the
 // status changed.
-func NewChildUpdateHandler(ignoreStatusChanges bool, onChange func(obj interface{}), logger logr.Logger) func(old, cur interface{}) {
+//
+// The informer of a child resource watches all objects of that resource in the
+// cluster. Some of these objects do not have a parent of this controller.
+// Because of this, the handler logs an ignored status change only if
+// hasKnownParent returns true for the child. The handler calls hasKnownParent
+// only if the logger writes messages at level 5.
+func NewChildUpdateHandler(
+	ignoreStatusChanges bool,
+	onChange func(obj interface{}),
+	hasKnownParent func(child *unstructured.Unstructured) bool,
+	logger logr.Logger,
+) func(old, cur interface{}) {
 	return func(old, cur interface{}) {
 		oldChild, oldOK := old.(*unstructured.Unstructured)
 		curChild, curOK := cur.(*unstructured.Unstructured)
@@ -141,7 +152,9 @@ func NewChildUpdateHandler(ignoreStatusChanges bool, onChange func(obj interface
 			return
 		}
 		if ignoreStatusChanges && OnlyStatusChanged(oldChild, curChild) {
-			logger.V(5).Info("Ignore a status change of a child", "kind", curChild.GetKind(), "namespace", curChild.GetNamespace(), "name", curChild.GetName())
+			if debugLogger := logger.V(5); debugLogger.Enabled() && hasKnownParent(curChild) {
+				debugLogger.Info("Ignore a status change of a child", "kind", curChild.GetKind(), "namespace", curChild.GetNamespace(), "name", curChild.GetName())
+			}
 			return
 		}
 		// Treat an update as a create. A level-triggered controller does not
