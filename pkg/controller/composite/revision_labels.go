@@ -52,7 +52,7 @@ func (pc *parentController) revisionSelector(parent *unstructured.Unstructured) 
 func (pc *parentController) revisionLabels(parent *unstructured.Unstructured) (map[string]string, error) {
 	result := make(map[string]string)
 	if pc.isUsingGeneratedLabelSelector() {
-		result["controller-uid"] = string(parent.GetUID())
+		result[controllerUIDLabel] = string(parent.GetUID())
 	} else {
 		// Keep the labels from spec.template.metadata.labels for compatibility
 		// with revisions that older versions created.

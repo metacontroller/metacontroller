@@ -502,18 +502,6 @@ func addControllerUIDLabel(parent *unstructured.Unstructured, children []*unstru
 		if child == nil {
 			continue
 		}
-		// We don't use GetLabels() because that swallows conversion errors.
-		childLabels, _, err := unstructured.NestedStringMap(child.UnstructuredContent(), "metadata", "labels")
-		if err != nil {
-			continue
-		}
-		if _, ok := childLabels["controller-uid"]; ok {
-			continue
-		}
-		if childLabels == nil {
-			childLabels = make(map[string]string, 1)
-		}
-		childLabels["controller-uid"] = string(parent.GetUID())
-		child.SetLabels(childLabels)
+		_, _ = desiredChildLabels(parent, child, true)
 	}
 }
