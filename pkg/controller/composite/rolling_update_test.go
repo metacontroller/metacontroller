@@ -18,6 +18,7 @@ package composite
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
@@ -25,6 +26,7 @@ import (
 	commonv1 "metacontroller/pkg/controller/common/api/v1"
 	commonv2 "metacontroller/pkg/controller/common/api/v2"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
@@ -147,5 +149,36 @@ func TestSyncRevisionClaims_whenLatestRevisionDropsChild_removesClaim(t *testing
 	}
 	if err != nil {
 		t.Errorf("expected no error, got %v", err)
+	}
+}
+
+// A terminating child can match the latest desired state, because ApplyUpdate
+// keeps the deletionTimestamp. The rollout must wait until the child is
+// created again.
+func TestShouldContinueRolling_whenChildIsTerminating_returnsError(t *testing.T) {
+	parent := newRollingTestObject("example.com/v1", "Parent", "ns", "parent")
+	child := newRollingTestObject("example.com/v1", "Child", "ns", "child")
+	pc := &parentController{updateStrategy: updateStrategyMap{
+		claimMapKey("example.com", "Child"): {Method: v1alpha1.ChildUpdateRollingRecreate},
+	}}
+	latest := &parentRevision{
+		parent: parent,
+		revision: &v1alpha1.ControllerRevision{Children: []v1alpha1.ControllerRevisionChildren{
+			{APIGroup: "example.com", Kind: "Child", Names: []string{relativeChildName(t, parent, child)}},
+		}},
+		desiredChildMap: commonv1.MakeRelativeObjectMap(parent, []*unstructured.Unstructured{child}),
+	}
+	terminating, err := common.ApplyUpdate(child, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := metav1.Now()
+	terminating.SetDeletionTimestamp(&now)
+	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{terminating})
+
+	err = pc.shouldContinueRolling(latest, observed)
+
+	if err == nil || !strings.Contains(err.Error(), "is being deleted") {
+		t.Fatalf("expected a 'being deleted' error, got %v", err)
 	}
 }

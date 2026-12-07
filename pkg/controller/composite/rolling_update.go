@@ -178,6 +178,12 @@ func (pc *parentController) shouldContinueRolling(latest *parentRevision, observ
 				// We didn't observe this child at all, so it's not happy.
 				return fmt.Errorf("missing child %v %v", ck.Kind, name)
 			}
+			if child.GetDeletionTimestamp() != nil {
+				// ApplyUpdate keeps the deletionTimestamp, so a terminating child
+				// can match the desired state. It is not happy until it is
+				// created again.
+				return fmt.Errorf("child %v %v is being deleted", ck.Kind, name)
+			}
 			// Is this child up-to-date with what the latest revision wants?
 			// Apply the latest update to it and see if anything changes.
 			update := latest.desiredChildMap.FindGroupKindName(groupKind, name)

@@ -25,6 +25,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
@@ -53,7 +54,8 @@ type RollingUpdateCase struct {
 // with namespaced children. The hook makes three children and copies
 // spec.value of the parent to each child. The test changes spec.value of the
 // parent and makes sure that Metacontroller updates all children and sets the
-// condition Updated to True.
+// condition Updated to True. It also compares the child UIDs. RollingRecreate
+// must replace each child. RollingInPlace must keep each child.
 func (f *Fixture) RunCompositeRollingUpdate(c RollingUpdateCase) {
 	t := f.t
 	t.Helper()
@@ -97,6 +99,7 @@ func (f *Fixture) RunCompositeRollingUpdate(c RollingUpdateCase) {
 
 	t.Logf("Waiting for the children with value v1...")
 	f.waitForRollingUpdate(parentClient, childClient, namespace, "v1")
+	oldUIDs := f.childUIDs(childClient, namespace)
 
 	t.Logf("Changing the parent spec to start a rolling update...")
 	err := f.Wait(func() (bool, error) {
@@ -118,6 +121,35 @@ func (f *Fixture) RunCompositeRollingUpdate(c RollingUpdateCase) {
 
 	t.Logf("Waiting for all children with value v2...")
 	f.waitForRollingUpdate(parentClient, childClient, namespace, "v2")
+
+	// The UID tells if the update method replaced the child or changed it in
+	// place.
+	newUIDs := f.childUIDs(childClient, namespace)
+	for name, oldUID := range oldUIDs {
+		replaced := newUIDs[name] != oldUID
+		if c.Method == v1alpha1.ChildUpdateRollingRecreate && !replaced {
+			t.Errorf("child %v has the same UID %v, but %v must replace it", name, oldUID, c.Method)
+		}
+		if c.Method == v1alpha1.ChildUpdateRollingInPlace && replaced {
+			t.Errorf("child %v has a new UID %v, but %v must keep UID %v", name, newUIDs[name], c.Method, oldUID)
+		}
+	}
+}
+
+// childUIDs returns the UID of each child, by child name.
+func (f *Fixture) childUIDs(childClient *dynamicclientset.ResourceClient, parentName string) map[string]types.UID {
+	t := f.t
+	t.Helper()
+	uids := make(map[string]types.UID, len(rollingUpdateChildSuffixes))
+	for _, suffix := range rollingUpdateChildSuffixes {
+		name := parentName + "-" + suffix
+		child, err := childClient.Get(context.TODO(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("can't get child %v: %v", name, err)
+		}
+		uids[name] = child.GetUID()
+	}
+	return uids
 }
 
 // createRollingUpdateController creates a CompositeController with the update
