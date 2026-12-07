@@ -18,14 +18,17 @@ package composite
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
 	"metacontroller/pkg/controller/common"
+	"metacontroller/pkg/controller/common/api"
 	commonv1 "metacontroller/pkg/controller/common/api/v1"
 	commonv2 "metacontroller/pkg/controller/common/api/v2"
+	v1 "metacontroller/pkg/controller/composite/api/v1"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -208,5 +211,86 @@ func TestAddControllerUIDLabel_whenChildHasLabel_keepsValue(t *testing.T) {
 
 	if got := child.GetLabels()["controller-uid"]; got != "other" {
 		t.Errorf("expected controller-uid %q, got %q", "other", got)
+	}
+}
+
+// newLastChildRollout returns a parent controller and revisions in which the
+// latest revision already claims the only child. observed is the observed
+// state of the child.
+func newLastChildRollout(t *testing.T, observed func(*unstructured.Unstructured)) (*parentController, []*parentRevision, api.ObjectMap) {
+	t.Helper()
+	parent := newRollingTestObject("example.com/v1", "Parent", "ns", "parent")
+	child := newRollingTestObject("example.com/v1", "Child", "ns", "child")
+	pc := &parentController{updateStrategy: updateStrategyMap{
+		claimMapKey("example.com", "Child"): {Method: v1alpha1.ChildUpdateRollingRecreate},
+	}}
+	latest := &parentRevision{
+		parent: parent,
+		revision: &v1alpha1.ControllerRevision{
+			ObjectMeta: metav1.ObjectMeta{Name: "latest"},
+			Children: []v1alpha1.ControllerRevisionChildren{
+				{APIGroup: "example.com", Kind: "Child", Names: []string{relativeChildName(t, parent, child)}},
+			},
+		},
+		desiredChildMap: commonv1.MakeRelativeObjectMap(parent, []*unstructured.Unstructured{child}),
+		syncResult: &v1.CompositeHookResponse{
+			Status:   map[string]interface{}{},
+			Children: []*unstructured.Unstructured{child},
+		},
+	}
+	observedChild, err := common.ApplyUpdate(child, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed(observedChild)
+	return pc, []*parentRevision{latest}, commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{observedChild})
+}
+
+// updatedCondition returns the status and the reason of the Updated condition.
+func updatedCondition(t *testing.T, status map[string]interface{}) (string, string) {
+	t.Helper()
+	conditions, _, err := unstructured.NestedSlice(status, "conditions")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range conditions {
+		condition, ok := c.(map[string]interface{})
+		if ok && condition["type"] == updatedConditionType {
+			return fmt.Sprint(condition["status"]), fmt.Sprint(condition["reason"])
+		}
+	}
+	t.Fatal("no Updated condition")
+	return "", ""
+}
+
+// The latest revision claims all children, but RollingRecreate deleted the
+// last child and a finalizer holds it. Before the fix, the parent had
+// Updated=True.
+func TestSyncRollingUpdate_whenLastChildIsTerminating_setsUpdatedFalse(t *testing.T) {
+	pc, revisions, observed := newLastChildRollout(t, func(child *unstructured.Unstructured) {
+		now := metav1.Now()
+		child.SetDeletionTimestamp(&now)
+	})
+
+	if err := pc.syncRollingUpdate(context.Background(), revisions, observed); err != nil {
+		t.Fatal(err)
+	}
+
+	status, reason := updatedCondition(t, revisions[0].syncResult.Status)
+	if status != "False" || reason != "RolloutWaiting" {
+		t.Errorf("expected Updated=False with reason RolloutWaiting, got Updated=%v with reason %v", status, reason)
+	}
+}
+
+func TestSyncRollingUpdate_whenLastChildIsUpdated_setsUpdatedTrue(t *testing.T) {
+	pc, revisions, observed := newLastChildRollout(t, func(*unstructured.Unstructured) {})
+
+	if err := pc.syncRollingUpdate(context.Background(), revisions, observed); err != nil {
+		t.Fatal(err)
+	}
+
+	status, reason := updatedCondition(t, revisions[0].syncResult.Status)
+	if status != "True" || reason != "OnLatestRevision" {
+		t.Errorf("expected Updated=True with reason OnLatestRevision, got Updated=%v with reason %v", status, reason)
 	}
 }

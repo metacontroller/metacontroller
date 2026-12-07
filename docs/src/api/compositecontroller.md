@@ -248,6 +248,13 @@ these values:
 | `RollingRecreate` | Delete each child that differs from the desired state, one at a time, and recreate each child before moving on to the next one. Pause the rollout if at any time one of the children that have already been updated fails one or more [status checks](#child-update-status-checks). |
 | `RollingInPlace` | Update each child that differs from the desired state, one at a time. Pause the rollout if at any time one of the children that have already been updated fails one or more [status checks](#child-update-status-checks). |
 
+During a rolling update, Metacontroller sets the condition `Updated` in the
+parent status. The condition is `True` with reason `OnLatestRevision` only
+when all rolling children are updated, no rolling child is being deleted, and
+all rolling children pass the [status checks](#child-update-status-checks).
+Otherwise, the condition is `False` with reason `RolloutProgressing` or
+`RolloutWaiting`.
+
 ### Child Update Status Checks
 
 Within each `updateStrategy`, the `statusChecks` field has the following subfields:

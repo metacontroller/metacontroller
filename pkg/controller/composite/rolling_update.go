@@ -118,6 +118,24 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 	// Give the latest revision any children it desires that aren't claimed yet,
 	// or that don't need any changes to match the desired state.
 	latest := parentRevisions[0]
+	// rolloutWaiting sets Updated to False with reason RolloutWaiting. A
+	// child that is not updated or not happy changes later, and the informer
+	// event starts the next sync. An error of the check can be temporary, and
+	// maybe no event comes. Do not return the error, because then
+	// ManageChildren does not run. For an error that a later try can also
+	// get, for example Forbidden from an admission webhook, use a long delay.
+	// For a temporary error, the delay increases after each error.
+	rolloutWaiting := func(reason error) error {
+		if err := setRolloutWaiting(latest, reason); err != nil {
+			return err
+		}
+		var checkErr *childCheckError
+		if errors.As(reason, &checkErr) {
+			checkFailed = true
+			pc.enqueueParentObjectAfter(latest.parent, pc.rolloutCheckErrorDelay(parentKey, checkErr.err))
+		}
+		return nil
+	}
 	for gvk, objects := range latest.desiredChildMap {
 		// Ignore the API version, because the 'claimed' map is version-agnostic.
 		apiGroup := gvk.Group
@@ -192,29 +210,7 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 			// the children already in the latest revision are happy, where "happy" is
 			// defined by the statusChecks in each child type's updateStrategy.
 			if err := pc.shouldContinueRolling(ctx, latest, observedChildren); err != nil {
-				// Add status condition to explain what we're waiting for.
-				updatedCondition := &dynamicobject.StatusCondition{
-					Type:    updatedConditionType,
-					Status:  "False",
-					Reason:  "RolloutWaiting",
-					Message: err.Error(),
-				}
-				if err := dynamicobject.SetCondition(latest.syncResult.Status, updatedCondition); err != nil {
-					return err
-				}
-				// A child that is not updated or not happy changes later, and
-				// the informer event starts the next sync. An error of the
-				// check can be temporary, and maybe no event comes. Do not
-				// return the error, because then ManageChildren does not run.
-				// For an error that a later try can also get, for example
-				// Forbidden from an admission webhook, use a long delay. For
-				// a temporary error, the delay increases after each error.
-				var checkErr *childCheckError
-				if errors.As(err, &checkErr) {
-					checkFailed = true
-					pc.enqueueParentObjectAfter(latest.parent, pc.rolloutCheckErrorDelay(parentKey, checkErr.err))
-				}
-				return nil
+				return rolloutWaiting(err)
 			}
 
 			latest.addChild(apiGroup, kind, name)
@@ -253,6 +249,14 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 		}
 	}
 
+	// The latest revision claims all children. The rollout is complete only
+	// when the children that were updated last are also updated and happy.
+	// For example, RollingRecreate can delete the last child, and the child
+	// stays terminating while a finalizer holds it.
+	if err := pc.shouldContinueRolling(ctx, latest, observedChildren); err != nil {
+		return rolloutWaiting(err)
+	}
+
 	// Everything is already on the latest revision.
 	updatedCondition := &dynamicobject.StatusCondition{
 		Type:    updatedConditionType,
@@ -264,6 +268,18 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 		return err
 	}
 	return nil
+}
+
+// setRolloutWaiting sets the condition Updated to False in the status of the
+// latest revision. The message tells what the rollout waits for.
+func setRolloutWaiting(latest *parentRevision, reason error) error {
+	updatedCondition := &dynamicobject.StatusCondition{
+		Type:    updatedConditionType,
+		Status:  "False",
+		Reason:  "RolloutWaiting",
+		Message: reason.Error(),
+	}
+	return dynamicobject.SetCondition(latest.syncResult.Status, updatedCondition)
 }
 
 func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *parentRevision, observedChildren api.ObjectMap) error {
