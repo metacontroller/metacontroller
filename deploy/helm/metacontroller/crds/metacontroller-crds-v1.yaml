@@ -2435,6 +2435,12 @@ spec:
               resources:
                 items:
                   properties:
+                    allowDeleteParent:
+                      description: |-
+                        AllowDeleteParent lets the sync hook ask Metacontroller to delete the
+                        target object with deleteParent. The default is false. If more than one
+                        rule has the same group and kind, each rule must allow it.
+                      type: boolean
                     annotationSelector:
                       properties:
                         matchAnnotations:

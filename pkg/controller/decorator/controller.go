@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -379,7 +378,7 @@ func (c *decoratorController) processNextWorkItem(ctx context.Context) bool {
 			c.queue.AddAfter(key, time.Duration(tooManyRequestError.AfterSecond)*time.Second)
 			return true
 		}
-		if errors.Is(err, customize.ErrRelatedInformerNotSynced) {
+		if errors.Is(err, customize.ErrRelatedInformerNotSynced) || errors.Is(err, common.ErrParentDeleteConflict) {
 			c.queue.AddRateLimited(key)
 			return true
 		}
@@ -438,21 +437,8 @@ func (c *decoratorController) updateParentObject(old, cur interface{}) {
 				continue
 			}
 			if resource.APIVersion == parentAPIVersion && resource.Kind == parentKind {
-				// if ignoreStatusChanges is set to true in the decorator controller, a parent object should only be
-				// enqueued if there is a change in the generation or if there is a change in its labels/annotations,
-				// or if there is a deletion timestamp attached to the object, otherwise it will be ignored.
-				// However, a resync event passes the same pointer for both old and cur (handlerEntry.resync()), so we must
-				// allow it through to avoid silently dropping periodic reconciles.
-				if parent.IgnoreStatusChanges != nil && *parent.IgnoreStatusChanges {
-					if parentCur, ok := cur.(*unstructured.Unstructured); ok {
-						if parentOld != parentCur &&
-							parentOld.GetGeneration() == parentCur.GetGeneration() &&
-							reflect.DeepEqual(parentOld.GetLabels(), parentCur.GetLabels()) &&
-							reflect.DeepEqual(parentOld.GetAnnotations(), parentCur.GetAnnotations()) &&
-							parentCur.GetDeletionTimestamp() == nil {
-							return
-						}
-					}
+				if parent.IgnoreStatusChanges != nil && *parent.IgnoreStatusChanges && common.SkipParentUpdate(parentOld, cur) {
+					return
 				}
 			}
 		}
@@ -595,7 +581,7 @@ func (c *decoratorController) sync(ctx context.Context, key string) error {
 	case errors.As(err, &tooManyRequestError):
 		c.logger.Info("Resync due to too many request for sync hooks", "second", tooManyRequestError.AfterSecond, "parent", parent)
 		return err
-	case errors.Is(err, customize.ErrRelatedInformerNotSynced):
+	case errors.Is(err, customize.ErrRelatedInformerNotSynced), errors.Is(err, common.ErrParentDeleteConflict):
 		c.logger.V(4).Info("Transient error, requeueing parent object", "kind", kind, "object", klog.KRef(namespace, name), "err", err)
 		return err
 	case err != nil:
@@ -656,13 +642,17 @@ func (c *decoratorController) syncParentObject(ctx context.Context, parent *unst
 	if err != nil {
 		return err
 	}
-	desiredChildren := commonv2.MakeUniformObjectMap(parent, syncResult.Attachments)
-	c.warnInvalidChildren(parent, desiredChildren)
 
+	if handled, err := c.handleDeleteParent(ctx, parentClient, parent, syncResult); handled {
+		return err
+	}
 	// Enqueue a delayed resync, if requested.
 	if syncResult.ResyncAfterSeconds > 0 {
 		c.enqueueParentObjectAfter(parent, time.Duration(syncResult.ResyncAfterSeconds*float64(time.Second)))
 	}
+
+	desiredChildren := commonv2.MakeUniformObjectMap(parent, syncResult.Attachments)
+	c.warnInvalidChildren(parent, desiredChildren)
 
 	// Set desired labels and annotations on parent.
 	// Also remove finalizer if requested.

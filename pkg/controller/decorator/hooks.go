@@ -27,6 +27,7 @@ import (
 	v2 "metacontroller/pkg/controller/decorator/api/v2"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/klog/v2"
 )
 
 // decoratorHookCallInfo contains information about which decorator hook to call and how
@@ -138,6 +139,12 @@ func (c *decoratorController) executeHook(
 		return nil, fmt.Errorf("%s hook failed (version=%s): %w", hookInfo.hookType, hookInfo.version, err)
 	}
 
+	// Metacontroller uses deleteParent only from the sync hook.
+	if hookInfo.isFinalizing && v1Response.DeleteParent {
+		c.logger.V(4).Info("Ignore deleteParent from the finalize hook", "object", klog.KObj(parent))
+		v1Response.DeleteParent = false
+	}
+
 	c.applyNamespaceDefaults(v1Response.Attachments, parent)
 	return v1Response, nil
 }
@@ -160,6 +167,7 @@ func (c *decoratorController) convertV2ToV1Response(v2Response v2.DecoratorHookR
 		ResyncAfterSeconds: v2Response.ResyncAfterSeconds,
 		GracePeriodSeconds: v2Response.GracePeriodSeconds,
 		Finalized:          v2Response.Finalized,
+		DeleteParent:       v2Response.DeleteParent,
 	}
 }
 

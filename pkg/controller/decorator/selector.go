@@ -31,6 +31,9 @@ import (
 type decoratorSelector struct {
 	labelSelectors      common.SyncMap[string, labels.Selector]
 	annotationSelectors common.SyncMap[string, labels.Selector]
+	// allowDeleteParent has the same keys as the selectors. A value is true
+	// only if each resource rule with this key has allowDeleteParent: true.
+	allowDeleteParent common.SyncMap[string, bool]
 }
 
 func newDecoratorSelector(resources *dynamicdiscovery.ResourceMap, dc *v1alpha1.DecoratorController) (*decoratorSelector, error) {
@@ -73,6 +76,13 @@ func newDecoratorSelector(resources *dynamicdiscovery.ResourceMap, dc *v1alpha1.
 			// missing (not a type we care about) and empty (select everything).
 			ds.annotationSelectors.Store(key, labels.Everything())
 		}
+
+		// The delete is allowed only if all rules with this key allow it.
+		allow := parent.AllowDeleteParent != nil && *parent.AllowDeleteParent
+		if existing, ok := ds.allowDeleteParent.Load(key); ok {
+			allow = existing && allow
+		}
+		ds.allowDeleteParent.Store(key, allow)
 	}
 
 	return ds, nil
@@ -94,6 +104,15 @@ func (ds *decoratorSelector) Matches(obj *unstructured.Unstructured) bool {
 	// It must match both selectors.
 	return labelSelector.Matches(labels.Set(obj.GetLabels())) &&
 		annotationSelector.Matches(labels.Set(obj.GetAnnotations()))
+}
+
+// AllowsDeleteParent tells if the resource rules of the object let the sync
+// hook delete the object. It returns false for an object of a kind that no
+// rule selects.
+func (ds *decoratorSelector) AllowsDeleteParent(obj *unstructured.Unstructured) bool {
+	apiGroup, _ := common.ParseAPIVersion(obj.GetAPIVersion())
+	allow, _ := ds.allowDeleteParent.Load(selectorMapKey(apiGroup, obj.GetKind()))
+	return allow
 }
 
 func selectorMapKey(apiGroup, kind string) string {

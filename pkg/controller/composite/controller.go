@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"sync"
 	"time"
 
@@ -51,6 +50,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
+	"k8s.io/utils/ptr"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
 	mcclientset "metacontroller/pkg/client/generated/clientset/internalclientset"
@@ -374,7 +374,7 @@ func (pc *parentController) processNextWorkItem(ctx context.Context) bool {
 			pc.queue.AddAfter(key, time.Duration(tooManyRequestError.AfterSecond)*time.Second)
 			return true
 		}
-		if errors.Is(err, customize.ErrRelatedInformerNotSynced) {
+		if errors.Is(err, customize.ErrRelatedInformerNotSynced) || errors.Is(err, common.ErrParentDeleteConflict) {
 			pc.queue.AddRateLimited(key)
 			return true
 		}
@@ -421,21 +421,8 @@ func (pc *parentController) updateParentObject(old, cur interface{}) {
 	// different status (e.g. you have some incrementing counter).
 	// Doing that is an anti-pattern anyway because status generation should be
 	// idempotent if nothing meaningful has actually changed in the system.
-	if pc.cc.Spec.ParentResource.IgnoreStatusChanges != nil && *pc.cc.Spec.ParentResource.IgnoreStatusChanges {
-		if parentOld, ok := old.(*unstructured.Unstructured); ok {
-			if parentCur, ok := cur.(*unstructured.Unstructured); ok {
-				// if ignoreStatusChanges is set to true in the composite controller, a parent object should only be
-				// enqueued if there is a change in the generation or if there is a change in its labels/annotations,
-				// or if there is a deletion timestamp attached to the object, otherwise it will be ignored.
-				if parentOld != parentCur &&
-					parentOld.GetGeneration() == parentCur.GetGeneration() &&
-					reflect.DeepEqual(parentOld.GetLabels(), parentCur.GetLabels()) &&
-					reflect.DeepEqual(parentOld.GetAnnotations(), parentCur.GetAnnotations()) &&
-					parentCur.GetDeletionTimestamp() == nil {
-					return
-				}
-			}
-		}
+	if ptr.Deref(pc.cc.Spec.ParentResource.IgnoreStatusChanges, false) && common.SkipParentUpdate(old, cur) {
+		return
 	}
 	pc.enqueueParentObject(cur)
 }
@@ -598,7 +585,7 @@ func (pc *parentController) sync(ctx context.Context, key string) error {
 	case errors.As(err, &tooManyRequestError):
 		pc.logger.Info("Resync due to too many request for sync hooks", "second", tooManyRequestError.AfterSecond, "parent", parent)
 		return err
-	case errors.Is(err, customize.ErrRelatedInformerNotSynced):
+	case errors.Is(err, customize.ErrRelatedInformerNotSynced), errors.Is(err, common.ErrParentDeleteConflict):
 		pc.logger.V(4).Info("Transient error, requeueing parent object", "parent_kind", pc.parentResource.Kind, "object", klog.KRef(namespace, name), "err", err)
 		return err
 	case err != nil:
@@ -657,13 +644,17 @@ func (pc *parentController) syncParentObject(ctx context.Context, parent *unstru
 	if syncResult == nil {
 		return nil
 	}
-	desiredChildren := commonv2.MakeUniformObjectMap(parent, syncResult.Children)
-	pc.warnInvalidChildren(parent, desiredChildren)
 
+	if handled, err := pc.handleDeleteParent(ctx, parent, syncResult); handled {
+		return err
+	}
 	// Enqueue a delayed resync, if requested.
 	if syncResult.ResyncAfterSeconds > 0 {
 		pc.enqueueParentObjectAfter(parent, time.Duration(syncResult.ResyncAfterSeconds*float64(time.Second)))
 	}
+
+	desiredChildren := commonv2.MakeUniformObjectMap(parent, syncResult.Children)
+	pc.warnInvalidChildren(parent, desiredChildren)
 
 	// If all revisions agree that they've finished finalizing,
 	// remove our finalizer.

@@ -42,6 +42,8 @@ is an alternative to [Job](https://kubernetes.io/docs/concepts/workloads/control
 that gives each Pod a unique index, like StatefulSet.
 It shows how to write a CompositeController in Python, and also demonstrates
 [selector generation](./api/compositecontroller.md#generate-selector).
+It also shows how a sync hook can delete a finished parent with
+[`deleteParent`](./api/compositecontroller.md#delete-the-parent).
 
 ## DecoratorController
 

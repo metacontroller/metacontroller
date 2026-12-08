@@ -17,6 +17,12 @@ const (
 	ReasonCreateError string = "CreateError"
 	// ReasonInvalidChild marks an event about a desired child that breaks a rule.
 	ReasonInvalidChild string = "InvalidChild"
+	// ReasonParentDeleted marks an event about a parent that Metacontroller
+	// deleted because the sync hook set deleteParent.
+	ReasonParentDeleted string = "ParentDeleted"
+	// ReasonParentDeleteRefused marks an event about a parent that
+	// Metacontroller did not delete, although the sync hook set deleteParent.
+	ReasonParentDeleteRefused string = "ParentDeleteRefused"
 )
 
 func NewBroadcaster(config *rest.Config, options record.CorrelatorOptions) (record.EventBroadcaster, error) {
