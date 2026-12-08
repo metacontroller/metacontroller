@@ -464,6 +464,15 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			// run a dry run with server-side apply to check if the update would cause any changes. If it doesn't cause any changes, we can skip the delete and recreate process
 			// which can be disruptive for some resources like Jobs and Pods. If it does cause changes, we will proceed with the delete and recreate process as before.
 			equal, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
+			if apierrors.IsInvalid(err) {
+				// The dry run is an update of the existing child. The API server
+				// rejects an update that changes an immutable field, for example
+				// the spec of a Pod. A new child can have this change, and the
+				// Recreate method exists for this case. Thus delete the child.
+				// The next sync creates it from the desired child.
+				logging.Logger.Info("Dry run rejected the update for server-side apply, recreating the child", "parent", op.parent, "child", op.desired, "reason", err.Error())
+				equal, err = false, nil
+			}
 			if err != nil {
 				if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 					// The child changed or is not available after we read it.

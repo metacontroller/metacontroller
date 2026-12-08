@@ -286,8 +286,9 @@ With the `Recreate` and `RollingRecreate` update methods, Metacontroller does
 these steps for each child that exists:
 
 1. It sends a server-side apply dry-run request with the desired child. The
-   request contains the `resourceVersion` of the observed child. The API server
-   does not save the result.
+   request is an update of the existing child. It contains the
+   `resourceVersion` of the observed child. The API server does not save the
+   result.
 2. It compares the result of the dry-run with the observed child. If they are
    equal, Metacontroller does not change the child.
 3. If they are different, Metacontroller deletes the child. The delete request
@@ -299,16 +300,23 @@ If the child changes after Metacontroller reads it, the API server returns a
 Conflict error for the dry-run or for the delete. Metacontroller does not
 delete the child. It tries the sync again after a delay.
 
-If the API server rejects the dry-run because the desired child is not valid,
-Metacontroller does not delete the child. It logs the error.
+The API server can reject the dry-run with an Invalid error. For example, the
+desired child changes an immutable field, such as the spec of a Pod. An update
+cannot make this change, but a new child can. Thus Metacontroller deletes the
+child (step 3) and creates it again (step 4).
+
+If the API server rejects the dry-run with a BadRequest or Forbidden error,
+Metacontroller does not delete the child. It logs the error. An admission
+webhook can return such an error.
 
 The new child contains only the fields of the desired child. It does not keep
 the fields that other field managers set on the old child. The dry-run in
 step 1 merges these fields into the result, so the dry-run can pass. But the
 create in step 4 can fail, for example if a required field came only from
 another field manager. Then the child stays deleted until the hook returns a
-valid object. Make sure that your hook returns a complete, valid child for
-these update methods.
+valid object. An Invalid error from the dry-run can also come from a desired
+child that is not valid. Then the create in step 4 also fails. Make sure that
+your hook returns a complete, valid child for these update methods.
 
 ### Example of Server-Side Apply
 

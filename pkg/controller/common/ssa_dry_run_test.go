@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/dynamic/fake"
 	clientgotesting "k8s.io/client-go/testing"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -347,5 +348,47 @@ func TestServerSideApply_whenRecreateAndDryRunNotFound_returnsErrorAndDoesNotDel
 	}
 	if lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired)) != nil {
 		t.Error("expected no cache entry when the dry-run returns NotFound")
+	}
+}
+
+// The desired child changes an immutable field, for example the spec of a Pod.
+// The dry run is an update of the existing child, so the API server returns
+// Invalid. A new child can have this change, so Apply must delete the child
+// with the UID and resourceVersion preconditions.
+func TestServerSideApply_whenRecreateAndDryRunIsInvalid_deletesChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-invalid", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-invalid", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewInvalid(schema.GroupKind{Group: TestGroup, Kind: "Child"}, desired.GetName(), field.ErrorList{
+			field.Invalid(field.NewPath("spec"), "new", "field is immutable"),
+		})
+	}
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRecreateStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired,
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.deleted {
+		t.Fatal("expected a delete of the child for the recreate")
+	}
+	preconditions := f.deleteOptions.Preconditions
+	if preconditions == nil || preconditions.UID == nil || *preconditions.UID != observed.GetUID() {
+		t.Errorf("expected the UID precondition %v in the delete request, got %v", observed.GetUID(), preconditions)
+	}
+	if preconditions == nil || preconditions.ResourceVersion == nil || *preconditions.ResourceVersion != observed.GetResourceVersion() {
+		t.Errorf("expected the resourceVersion precondition %q in the delete request, got %v", observed.GetResourceVersion(), preconditions)
 	}
 }
