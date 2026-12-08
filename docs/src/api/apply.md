@@ -280,6 +280,36 @@ When enabled, Metacontroller will:
 - Allow multiple controllers to modify different fields of the same resource without conflicts.
 - Automatically merge updates to associative lists like `containers`, `volumes`, and `ports` without deleting unexpected changes.
 
+### Recreate Update Methods with Server-Side Apply
+
+With the `Recreate` and `RollingRecreate` update methods, Metacontroller does
+these steps for each child that exists:
+
+1. It sends a server-side apply dry-run request with the desired child. The
+   request contains the `resourceVersion` of the observed child. The API server
+   does not save the result.
+2. It compares the result of the dry-run with the observed child. If they are
+   equal, Metacontroller does not change the child.
+3. If they are different, Metacontroller deletes the child. The delete request
+   has two preconditions: the UID and the `resourceVersion` of the observed
+   child.
+4. On the next sync, Metacontroller creates the child from the desired child.
+
+If the child changes after Metacontroller reads it, the API server returns a
+Conflict error for the dry-run or for the delete. Metacontroller does not
+delete the child. It tries the sync again after a delay.
+
+If the API server rejects the dry-run because the desired child is not valid,
+Metacontroller does not delete the child. It logs the error.
+
+The new child contains only the fields of the desired child. It does not keep
+the fields that other field managers set on the old child. The dry-run in
+step 1 merges these fields into the result, so the dry-run can pass. But the
+create in step 4 can fail, for example if a required field came only from
+another field manager. Then the child stays deleted until the hook returns a
+valid object. Make sure that your hook returns a complete, valid child for
+these update methods.
+
 ### Example of Server-Side Apply
 
 Instead of performing a full replacement, SSA updates only the fields specified:

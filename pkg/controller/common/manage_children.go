@@ -492,6 +492,11 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 
 			// The resourceVersion precondition stops the delete if another
 			// client changed the child after the dry run.
+			//
+			// The next sync creates the child only from op.desired. The new
+			// child does not keep the fields of other field managers. The dry
+			// run merged these fields, so the create can fail although the dry
+			// run passed. See docs/src/api/apply.md.
 			err = h.childUpdateRecreate(ctx, op, ssaRecreateDeleteOptions(op.observed))
 			if err != nil {
 				return err
