@@ -121,7 +121,13 @@ class Controller(BaseHTTPRequestHandler):
         desired_pods[pod_index] = new_pod(job, pod_index)
         active += 1
 
-    return {'status': desired_status, 'children': list(desired_pods.values())}
+    response = {'status': desired_status, 'children': list(desired_pods.values())}
+    if succeeded == spec_completions:
+      # Record the finish time in the same response that sets Complete. Then
+      # the retention starts when the job finishes, also if the hook is not
+      # available for some time after this response.
+      return add_ttl(job, response)
+    return response
 
   def do_POST(self):
     observed = json.loads(self.rfile.read(int(self.headers.get('content-length'))))

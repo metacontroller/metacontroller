@@ -48,10 +48,22 @@ func (pc *parentController) handleDeleteParent(ctx context.Context, parent *unst
 	case err != nil:
 		return true, err
 	case deleted:
-		pc.logger.V(2).Info("Deleted parent because the sync hook set deleteParent", "parent_kind", pc.parentResource.Kind, "object", klog.KObj(parent))
-		pc.eventRecorder.Event(parent, corev1.EventTypeNormal, events.ReasonParentDeleted, "Deleted the parent because the sync hook set deleteParent")
+		pc.logger.V(2).Info("Sent the delete request for the parent because the sync hook set deleteParent", "parent_kind", pc.parentResource.Kind, "object", klog.KObj(parent))
+		pc.eventRecorder.Event(parent, corev1.EventTypeNormal, events.ReasonParentDeleted, "Sent the delete request for the parent because the sync hook set deleteParent. A finalizer can keep the parent for some time")
 	default:
 		pc.logger.V(4).Info("Parent was already deleted", "parent_kind", pc.parentResource.Kind, "object", klog.KObj(parent))
 	}
 	return true, nil
+}
+
+// deleteParentRequested tells if the sync hook set deleteParent and the
+// checks allow the delete. It uses the same checks as handleDeleteParent, but
+// it does not record events. syncRevisions calls it before the rollout
+// changes and saves the claims of the revisions.
+func deleteParentRequested(parent *unstructured.Unstructured, syncResult *v1.CompositeHookResponse) bool {
+	if !syncResult.DeleteParent || parent.GetDeletionTimestamp() != nil {
+		return false
+	}
+	allowed, _ := common.CheckDeleteParent(parent, true)
+	return allowed
 }

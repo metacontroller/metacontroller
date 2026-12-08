@@ -47,7 +47,9 @@ func CheckDeleteParent(parent *unstructured.Unstructured, allowedByController bo
 }
 
 // DeleteParent sends the delete with the UID and resourceVersion
-// preconditions and background propagation. It returns
+// preconditions and background propagation. deleted is true when the API
+// server accepts the delete request. The parent can still exist after that,
+// for example when a finalizer keeps it. It returns
 // (false, ErrParentDeleteConflict) for a Conflict and (false, nil) for
 // NotFound.
 func DeleteParent(ctx context.Context, client *dynamicclientset.ResourceClient, parent *unstructured.Unstructured) (deleted bool, err error) {
