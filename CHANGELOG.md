@@ -1,3 +1,10 @@
+## [4.22.1](https://github.com/metacontroller/metacontroller/compare/v4.22.0...v4.22.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **rollout:** add the controller-uid label before the rollout check ([#1367](https://github.com/metacontroller/metacontroller/issues/1367)) ([69bdbdf](https://github.com/metacontroller/metacontroller/commit/69bdbdf453d114300aab976531362f4e5befc2ed)) — @grzesuav
+
 # [4.22.0](https://github.com/metacontroller/metacontroller/compare/v4.21.3...v4.22.0) (2026-12-08)
 
 
