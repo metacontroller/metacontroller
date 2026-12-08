@@ -582,3 +582,23 @@ func TestServerSideApply_whenRecreateAndCreateDryRunIsForbidden_returnsErrorAndK
 		t.Error("expected no delete when an admission webhook forbids the create")
 	}
 }
+
+// A NotFound error from the delete can occur when the API server does not
+// serve the API version of the child for a short time. Then the child still
+// exists, so Apply must return the error. The work queue then tries again.
+func TestServerSideApply_whenRecreateAndDeleteIsNotFound_returnsError(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-delete-not-found", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-delete-not-found", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	f.createErr = newAlreadyExists(desired.GetName())
+	f.deleteErr = apierrors.NewNotFound(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName())
+	cleanupCacheEntry(t, f.client, desired)
+
+	err := applyRecreate(t, f, parent, observed, desired)
+
+	if !apierrors.IsNotFound(errors.Unwrap(err)) {
+		t.Errorf("expected a wrapped NotFound error, got %v", err)
+	}
+}

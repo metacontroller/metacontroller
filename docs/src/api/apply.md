@@ -306,8 +306,8 @@ If the child changes after Metacontroller reads it, the API server returns a
 Conflict error for the dry-run or for the delete. Metacontroller does not
 delete the child. It tries the sync again after a delay.
 
-If the update dry-run in step 1 returns a NotFound error, Metacontroller does
-not delete the child. It tries the sync again after a delay. The child can be
+If the update dry-run in step 1 or the delete in step 4 returns a NotFound
+error, Metacontroller tries the sync again after a delay. The child can be
 deleted, or the API server does not serve the API version of the child for a
 short time. If the child is deleted, the next sync creates it.
 

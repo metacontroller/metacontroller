@@ -162,3 +162,20 @@ func ssaCreateDryRun(ctx context.Context, client *dynamicclientset.ResourceClien
 func isQuotaExceeded(err error) bool {
 	return apierrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota")
 }
+
+// deleteForSSARecreate deletes the child for a server-side apply recreate. The
+// UID and resourceVersion preconditions stop the delete if another client
+// changed the child after the dry runs. The next sync creates the child.
+//
+// The function returns each error, also NotFound. A NotFound error can occur
+// when the API server does not serve the API version of the child for a
+// short time. Then the child still exists, and no informer event comes. The
+// work queue tries the sync again after a delay. If the child is deleted, that
+// sync creates it.
+func deleteForSSARecreate(ctx context.Context, client *dynamicclientset.ResourceClient, op *ApplyOperation) error {
+	logging.Logger.Info("Deleting for update", "parent", op.parent, "child", op.desired, "reason", "Recreate update strategy selected")
+	if err := client.Namespace(op.desired.GetNamespace()).Delete(ctx, op.desired.GetName(), ssaRecreateDeleteOptions(op.observed)); err != nil {
+		return fmt.Errorf("delete for server-side apply recreate failed: %w", err)
+	}
+	return nil
+}

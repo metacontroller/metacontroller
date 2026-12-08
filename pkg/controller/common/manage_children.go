@@ -478,7 +478,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			// another client changed the child after the dry run. The next sync
 			// creates the child only from op.desired. The create dry run
 			// examined this object before the delete. See docs/src/api/apply.md.
-			if err := h.childUpdateRecreate(ctx, op, ssaRecreateDeleteOptions(op.observed)); err != nil {
+			if err := deleteForSSARecreate(ctx, h.client, op); err != nil {
 				return err
 			}
 			lastUpdatedCache.Delete(cacheKeyName) // we delete from the cache as we are recreating the object, so the previous generation and hash will no longer be valid
@@ -545,13 +545,13 @@ func (h *baseApply) claimOwnership(op *ApplyOperation) {
 	op.desired.SetOwnerReferences(ownerRefs)
 }
 
-func (h *baseApply) childUpdateRecreate(ctx context.Context, op *ApplyOperation, deleteOptions metav1.DeleteOptions) error {
+func (h *baseApply) childUpdateRecreate(ctx context.Context, op *ApplyOperation) error {
 	// Delete the object (now) and recreate it (on the next sync).
 	logging.Logger.Info("Deleting for update", "parent", op.parent, "child", op.desired, "reason", "Recreate update strategy selected")
 	err := h.client.Namespace(op.desired.GetNamespace()).Delete(
 		ctx,
 		op.desired.GetName(),
-		deleteOptions,
+		childDeleteOptions(op.observed.GetUID(), nil),
 	)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -608,7 +608,7 @@ func (h *DynamicApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		case v1alpha1.ChildUpdateOnDelete, "":
 			return h.childUpdateOnDelete(ctx, op)
 		case v1alpha1.ChildUpdateRecreate, v1alpha1.ChildUpdateRollingRecreate:
-			return h.childUpdateRecreate(ctx, op, childDeleteOptions(op.observed.GetUID(), nil))
+			return h.childUpdateRecreate(ctx, op)
 		case v1alpha1.ChildUpdateInPlace, v1alpha1.ChildUpdateRollingInPlace:
 			// Update the object in-place.
 			logging.Logger.Info("Updating", "parent", op.parent, "child", op.desired, "reason", "InPlace update strategy selected")
