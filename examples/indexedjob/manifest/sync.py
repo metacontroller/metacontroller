@@ -48,7 +48,7 @@ def new_pod(job, index):
 
   return pod
 
-def add_ttl(job, response):
+def add_ttl(job, response, allow_delete=True):
   # Record the finish time one time, also without a TTL. Then a TTL that you
   # add later counts from the finish time. The CRD keeps unknown fields, so
   # the API server does not remove status.finishedAt. A job that finished
@@ -68,7 +68,11 @@ def add_ttl(job, response):
     return response
 
   remaining = finished_at + ttl - time.time()
-  if remaining <= 0:
+  if remaining <= 0 and not allow_delete:
+    # Metacontroller does not update the status in a response that sets
+    # deleteParent. Thus save the status first, and delete in the next sync.
+    response['resyncAfterSeconds'] = 1
+  elif remaining <= 0:
     # Ask Metacontroller to delete the job. Kubernetes then deletes the Pods.
     response['deleteParent'] = True
   else:
@@ -125,8 +129,9 @@ class Controller(BaseHTTPRequestHandler):
     if succeeded == spec_completions:
       # Record the finish time in the same response that sets Complete. Then
       # the retention starts when the job finishes, also if the hook is not
-      # available for some time after this response.
-      return add_ttl(job, response)
+      # available for some time after this response. Do not delete the job
+      # in this response, so that Metacontroller saves the status.
+      return add_ttl(job, response, allow_delete=False)
     return response
 
   def do_POST(self):
