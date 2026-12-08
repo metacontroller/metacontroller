@@ -48,6 +48,8 @@ type RollingUpdateCase struct {
 	KindPrefix string
 	// Method is the update method of the children.
 	Method v1alpha1.ChildUpdateMethod
+	// GenerateSelector sets spec.generateSelector of the CompositeController.
+	GenerateSelector bool
 }
 
 // RunCompositeRollingUpdate tests a rolling update of a CompositeController
@@ -89,20 +91,28 @@ func (f *Fixture) RunCompositeRollingUpdate(c RollingUpdateCase) {
 	f.createRollingUpdateController(namespace, hook.URL, parentCRD, childCRD, c)
 
 	parent := UnstructuredCRD(parentCRD, namespace)
-	SetMatchLabels(t, parent, labels)
+	// With a generated selector, Metacontroller ignores spec.selector. Do not
+	// set it, so the test cannot pass with a selector from the parent.
+	if !c.GenerateSelector {
+		SetMatchLabels(t, parent, labels)
+	}
 	if err := unstructured.SetNestedField(parent.Object, "v1", "spec", "value"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parentClient.Create(context.TODO(), parent, metav1.CreateOptions{}); err != nil {
+	created, err := parentClient.Create(context.TODO(), parent, metav1.CreateOptions{})
+	if err != nil {
 		t.Fatal(err)
 	}
 
 	t.Logf("Waiting for the children with value v1...")
 	f.waitForRollingUpdate(parentClient, childClient, namespace, "v1")
+	if c.GenerateSelector {
+		f.checkControllerUIDLabel(childClient, namespace, created.GetUID())
+	}
 	oldUIDs := f.childUIDs(childClient, namespace)
 
 	t.Logf("Changing the parent spec to start a rolling update...")
-	err := f.Wait(func() (bool, error) {
+	err = f.Wait(func() (bool, error) {
 		live, err := parentClient.Get(context.TODO(), namespace, metav1.GetOptions{})
 		if err != nil {
 			return false, err
@@ -121,6 +131,9 @@ func (f *Fixture) RunCompositeRollingUpdate(c RollingUpdateCase) {
 
 	t.Logf("Waiting for all children with value v2...")
 	f.waitForRollingUpdate(parentClient, childClient, namespace, "v2")
+	if c.GenerateSelector {
+		f.checkControllerUIDLabel(childClient, namespace, created.GetUID())
+	}
 
 	// The UID tells if the update method replaced the child or changed it in
 	// place.
@@ -132,6 +145,29 @@ func (f *Fixture) RunCompositeRollingUpdate(c RollingUpdateCase) {
 		}
 		if c.Method == v1alpha1.ChildUpdateRollingInPlace && replaced {
 			t.Errorf("child %v has a new UID %v, but %v must keep UID %v", name, newUIDs[name], c.Method, oldUID)
+		}
+	}
+}
+
+// controllerUIDLabel is the label key of the generated selector. It is the
+// same key as in pkg/controller/composite. The test module cannot import that
+// unexported constant.
+const controllerUIDLabel = "controller-uid"
+
+// checkControllerUIDLabel makes sure that each child has the controller-uid
+// label with the UID of the parent. This proves that the controller used the
+// generated selector.
+func (f *Fixture) checkControllerUIDLabel(childClient *dynamicclientset.ResourceClient, parentName string, parentUID types.UID) {
+	t := f.t
+	t.Helper()
+	for _, suffix := range rollingUpdateChildSuffixes {
+		name := parentName + "-" + suffix
+		child, err := childClient.Get(context.TODO(), name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("can't get child %v: %v", name, err)
+		}
+		if got := child.GetLabels()[controllerUIDLabel]; got != string(parentUID) {
+			t.Errorf("child %v has label %v=%q, want %q", name, controllerUIDLabel, got, parentUID)
 		}
 	}
 }
@@ -163,6 +199,7 @@ func (f *Fixture) createRollingUpdateController(name, hookURL string, parentCRD,
 		Spec: v1alpha1.CompositeControllerSpec{
 			// A long resync period makes sure that only changes start a sync.
 			ResyncPeriodSeconds: ptr.To[int32](3600),
+			GenerateSelector:    ptr.To(c.GenerateSelector),
 			ParentResource:      v1alpha1.CompositeControllerParentResourceRule{ResourceRule: *CRDResourceRule(parentCRD)},
 			ChildResources: []v1alpha1.CompositeControllerChildResourceRule{{
 				ResourceRule:   *CRDResourceRule(childCRD),

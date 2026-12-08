@@ -42,3 +42,19 @@ func TestRollingUpdate_whenNamespacedChildrenAndRollingRecreate_updatesAllChildr
 
 	f.RunCompositeRollingUpdate(framework.RollingUpdateCase{Namespace: "test-rolling-recreate", KindPrefix: "TestRollingRecreate", Method: v1alpha1.ChildUpdateRollingRecreate})
 }
+
+// TestRollingUpdate_whenGenerateSelector_updatesAllChildren tests a rolling
+// update when Metacontroller adds the controller-uid label to the children.
+// Before the fix, the rollout compared the observed children with desired
+// children without this label, and the rollout stopped.
+func TestRollingUpdate_whenGenerateSelector_updatesAllChildren(t *testing.T) {
+	f := framework.NewFixture(t)
+	defer f.TearDown()
+
+	f.RunCompositeRollingUpdate(framework.RollingUpdateCase{
+		Namespace:        "test-rolling-generate-selector",
+		KindPrefix:       "TestRollingGenerateSelector",
+		Method:           v1alpha1.ChildUpdateRollingInPlace,
+		GenerateSelector: true,
+	})
+}

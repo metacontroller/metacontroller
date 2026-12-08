@@ -177,6 +177,15 @@ func (pc *parentController) syncRevisions(ctx context.Context, parent *unstructu
 		}
 	}
 
+	// The rollout compares the desired children with the observed children.
+	// The observed children have the controller-uid label, so add it to the
+	// desired children of each revision before the rollout.
+	if pc.isUsingGeneratedLabelSelector() {
+		for _, pr := range parentRevisions {
+			addControllerUIDLabel(parent, pr.syncResult.Children)
+		}
+	}
+
 	// Manipulate revisions to proceed with any ongoing rollout, if possible.
 	if err := pc.syncRollingUpdate(parentRevisions, observedChildren); err != nil {
 		return nil, err

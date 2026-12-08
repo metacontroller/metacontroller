@@ -673,21 +673,11 @@ func (pc *parentController) syncParentObject(ctx context.Context, parent *unstru
 	}
 	for _, group := range desiredChildren {
 		for _, obj := range group {
-			// We don't use GetLabels() because that swallows conversion errors.
-			objLabels, _, err := unstructured.NestedStringMap(obj.UnstructuredContent(), "metadata", "labels")
-			if err != nil {
-				return fmt.Errorf("invalid labels on desired child %v %v/%v: %w", obj.GetKind(), obj.GetNamespace(), obj.GetName(), err)
-			}
 			// If selector generation is enabled, add the controller-uid label to all
 			// desired children so they match the generated selector.
-			if pc.cc.Spec.GenerateSelector != nil && *pc.cc.Spec.GenerateSelector {
-				if objLabels == nil {
-					objLabels = make(map[string]string, 1)
-				}
-				if _, ok := objLabels["controller-uid"]; !ok {
-					objLabels["controller-uid"] = string(parent.GetUID())
-					obj.SetLabels(objLabels)
-				}
+			objLabels, err := desiredChildLabels(parent, obj, pc.isUsingGeneratedLabelSelector())
+			if err != nil {
+				return fmt.Errorf("invalid labels on desired child %v %v/%v: %w", obj.GetKind(), obj.GetNamespace(), obj.GetName(), err)
 			}
 			// Make sure all desired children match the parent's selector.
 			// We consider it user error to try to create children that would be
@@ -739,7 +729,7 @@ func (pc *parentController) makeSelector(parent *unstructured.Unstructured, extr
 	if pc.isUsingGeneratedLabelSelector() {
 		// Select by controller-uid, like Job does.
 		// Any selector on the parent is ignored in this case.
-		labelSelector = metav1.AddLabelToSelector(labelSelector, "controller-uid", string(parent.GetUID()))
+		labelSelector = metav1.AddLabelToSelector(labelSelector, controllerUIDLabel, string(parent.GetUID()))
 	} else {
 		// Get the parent's LabelSelector.
 		if err := k8s.GetNestedFieldInto(labelSelector, parent.UnstructuredContent(), "spec", "selector"); err != nil {
