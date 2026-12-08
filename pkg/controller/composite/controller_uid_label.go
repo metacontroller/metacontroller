@@ -50,8 +50,8 @@ func desiredChildLabels(parent, child *unstructured.Unstructured, addUID bool) (
 }
 
 // addControllerUIDLabel adds the controller-uid label with the UID of the
-// parent to each child that does not have this label. A child with labels
-// that are not valid is not changed. The sync loop reports that error later.
+// parent to each child that does not have this label. It skips a child with
+// labels that are not valid. The sync loop reports that error later.
 func addControllerUIDLabel(parent *unstructured.Unstructured, children []*unstructured.Unstructured) {
 	for _, child := range children {
 		if child == nil {
