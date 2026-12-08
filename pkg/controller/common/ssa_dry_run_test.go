@@ -46,12 +46,16 @@ var ssaTestOptions = &ApplyOptions{
 
 // ssaTestFixture has a fake client. The fake client answers each patch
 // request with the result of patchResult, and counts the requests. It answers
-// each delete request with deleteErr, and keeps the delete options.
+// each create request with createErr, and keeps the request. It answers each
+// delete request with deleteErr, and keeps the delete options.
 type ssaTestFixture struct {
 	client        *dynamicclientset.ResourceClient
 	patchCount    int
 	dryRunCount   int
 	lastPatch     []byte
+	createCount   int
+	lastCreate    clientgotesting.CreateActionImpl
+	createErr     error
 	deleted       bool
 	deleteOptions metav1.DeleteOptions
 	deleteErr     error
@@ -73,6 +77,13 @@ func newSSATestFixture(t *testing.T) *ssaTestFixture {
 		}
 		result, err := f.patchResult()
 		return true, result, err
+	})
+	simpleDynClient.PrependReactor("create", "*", func(action clientgotesting.Action) (bool, runtime.Object, error) {
+		f.createCount++
+		if createAction, ok := action.(clientgotesting.CreateActionImpl); ok {
+			f.lastCreate = createAction
+		}
+		return true, nil, f.createErr
 	})
 	simpleDynClient.PrependReactor("delete", "*", func(action clientgotesting.Action) (bool, runtime.Object, error) {
 		f.deleted = true
@@ -114,6 +125,30 @@ func newObservedChild(parent, desired *unstructured.Unstructured, generation int
 	observed.SetResourceVersion("10")
 	observed.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "metacontroller", Operation: metav1.ManagedFieldsOperationApply}})
 	return observed
+}
+
+func newAlreadyExists(name string) error {
+	return apierrors.NewAlreadyExists(schema.GroupResource{Group: TestGroup, Resource: TestResource}, name)
+}
+
+func newInvalid(name, detail string) error {
+	return apierrors.NewInvalid(schema.GroupKind{Group: TestGroup, Kind: TestKind}, name, field.ErrorList{
+		field.Invalid(field.NewPath("spec"), "new", detail),
+	})
+}
+
+func applyRecreate(t *testing.T, f *ssaTestFixture, parent, observed, desired *unstructured.Unstructured) error {
+	t.Helper()
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRecreateStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired,
+	})
 }
 
 func cleanupCacheEntry(t *testing.T, client *dynamicclientset.ResourceClient, obj *unstructured.Unstructured) {
@@ -218,31 +253,118 @@ func TestSSADryRunMatches_whenUIDChanges_returnsError(t *testing.T) {
 }
 
 // Before the fix, the dry-run result had a new generation, and Metacontroller
-// returned an error instead of the recreate.
+// returned an error instead of the recreate. The create dry run returns
+// AlreadyExists, so the desired child is valid as a new object.
 func TestServerSideApply_whenRecreateAndDryRunChangesChild_deletesChild(t *testing.T) {
 	f := newSSATestFixture(t)
 	parent := newTestParent()
 	desired := newDesiredChild("child-recreate", "new")
 	observed := newObservedChild(parent, newDesiredChild("child-recreate", "old"), 1)
 	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	f.createErr = newAlreadyExists(desired.GetName())
 	cleanupCacheEntry(t, f.client, desired)
-	applier, err := NewApplier(f.client, ssaTestOptions)
+
+	err := applyRecreate(t, f, parent, observed, desired)
+
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	err = applier.Apply(context.Background(), &ApplyOperation{
-		updateStrategy: childUpdateRecreateStrategy{},
-		parent:         parent,
-		observed:       observed,
-		desired:        desired,
-	})
-
-	if err != nil {
-		t.Fatal(err)
+	if f.createCount != 1 {
+		t.Errorf("expected 1 create dry-run request before the delete, got %d", f.createCount)
 	}
 	if !f.deleted {
 		t.Error("expected a delete of the child for the recreate")
+	}
+}
+
+// The update dry run changes the child, but the API server rejects the
+// desired child as a new object. Apply must keep the child and return an
+// error. The work queue then tries the sync again.
+func TestServerSideApply_whenRecreateAndDryRunChangesChildAndCreateDryRunIsInvalid_returnsErrorAndKeepsChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-create-invalid", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-create-invalid", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	f.createErr = newInvalid(desired.GetName(), "required field missing")
+	cleanupCacheEntry(t, f.client, desired)
+
+	err := applyRecreate(t, f, parent, observed, desired)
+
+	if !apierrors.IsInvalid(errors.Unwrap(err)) {
+		t.Errorf("expected a wrapped Invalid error, got %v", err)
+	}
+	if f.deleted {
+		t.Error("expected no delete when the create dry-run is invalid")
+	}
+	if lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired)) != nil {
+		t.Error("expected no cache entry when the create dry-run is invalid")
+	}
+}
+
+// The create dry run must examine the object that the next sync creates. The
+// request must be a dry run, and the object must not have a resourceVersion
+// or a UID.
+func TestServerSideApply_whenRecreate_sendsCreateDryRunWithoutResourceVersion(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-create-request", "new")
+	desired.SetResourceVersion("99")
+	desired.SetUID("desired-uid")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-create-request", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	f.createErr = newAlreadyExists(desired.GetName())
+	cleanupCacheEntry(t, f.client, desired)
+
+	if err := applyRecreate(t, f, parent, observed, desired); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(f.lastCreate.CreateOptions.DryRun) != 1 || f.lastCreate.CreateOptions.DryRun[0] != metav1.DryRunAll {
+		t.Errorf("expected DryRun=[%s] in the create request, got %v", metav1.DryRunAll, f.lastCreate.CreateOptions.DryRun)
+	}
+	if f.lastCreate.CreateOptions.FieldManager != ssaTestOptions.FieldManager {
+		t.Errorf("expected field manager %q in the create request, got %q", ssaTestOptions.FieldManager, f.lastCreate.CreateOptions.FieldManager)
+	}
+	sent, ok := f.lastCreate.GetObject().(*unstructured.Unstructured)
+	if !ok {
+		t.Fatalf("expected an unstructured object in the create request, got %T", f.lastCreate.GetObject())
+	}
+	if sent.GetResourceVersion() != "" || sent.GetUID() != "" {
+		t.Errorf("expected no resourceVersion and no UID in the create request, got %q and %q", sent.GetResourceVersion(), sent.GetUID())
+	}
+	if sent.GetName() != desired.GetName() || sent.GetNamespace() != desired.GetNamespace() {
+		t.Errorf("expected %s/%s in the create request, got %s/%s", desired.GetNamespace(), desired.GetName(), sent.GetNamespace(), sent.GetName())
+	}
+	if len(sent.GetOwnerReferences()) != 1 || sent.GetOwnerReferences()[0].UID != parent.GetUID() {
+		t.Errorf("expected the controller reference of the parent in the create request, got %v", sent.GetOwnerReferences())
+	}
+}
+
+// The update dry run returns BadRequest. Apply keeps the child and stores a
+// cache entry. Metacontroller does not examine the child again until the
+// child or the desired child changes.
+func TestServerSideApply_whenRecreateAndDryRunIsBadRequest_keepsChildAndStoresCacheEntry(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-bad-request", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-bad-request", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return nil, apierrors.NewBadRequest("bad request") }
+	cleanupCacheEntry(t, f.client, desired)
+
+	err := applyRecreate(t, f, parent, observed, desired)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.deleted {
+		t.Error("expected no delete when the dry-run is a bad request")
+	}
+	if f.createCount != 0 {
+		t.Errorf("expected no create dry-run request, got %d", f.createCount)
+	}
+	if lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired)) == nil {
+		t.Error("expected a cache entry when the dry-run is a bad request")
 	}
 }
 
@@ -352,34 +474,27 @@ func TestServerSideApply_whenRecreateAndDryRunNotFound_returnsErrorAndDoesNotDel
 }
 
 // The desired child changes an immutable field, for example the spec of a Pod.
-// The dry run is an update of the existing child, so the API server returns
-// Invalid. A new child can have this change, so Apply must delete the child
-// with the UID and resourceVersion preconditions.
-func TestServerSideApply_whenRecreateAndDryRunIsInvalid_deletesChild(t *testing.T) {
+// The update dry run returns Invalid. The create dry run returns
+// AlreadyExists, so a new child can have this change. Apply must delete the
+// child with the UID and resourceVersion preconditions.
+func TestServerSideApply_whenRecreateAndDryRunIsInvalidAndCreateDryRunAlreadyExists_deletesChild(t *testing.T) {
 	f := newSSATestFixture(t)
 	parent := newTestParent()
 	desired := newDesiredChild("child-recreate-invalid", "new")
 	observed := newObservedChild(parent, newDesiredChild("child-recreate-invalid", "old"), 1)
 	f.patchResult = func() (*unstructured.Unstructured, error) {
-		return nil, apierrors.NewInvalid(schema.GroupKind{Group: TestGroup, Kind: "Child"}, desired.GetName(), field.ErrorList{
-			field.Invalid(field.NewPath("spec"), "new", "field is immutable"),
-		})
+		return nil, newInvalid(desired.GetName(), "field is immutable")
 	}
+	f.createErr = newAlreadyExists(desired.GetName())
 	cleanupCacheEntry(t, f.client, desired)
-	applier, err := NewApplier(f.client, ssaTestOptions)
+
+	err := applyRecreate(t, f, parent, observed, desired)
+
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	err = applier.Apply(context.Background(), &ApplyOperation{
-		updateStrategy: childUpdateRecreateStrategy{},
-		parent:         parent,
-		observed:       observed,
-		desired:        desired,
-	})
-
-	if err != nil {
-		t.Fatal(err)
+	if f.createCount != 1 {
+		t.Errorf("expected 1 create dry-run request before the delete, got %d", f.createCount)
 	}
 	if !f.deleted {
 		t.Fatal("expected a delete of the child for the recreate")
@@ -390,5 +505,35 @@ func TestServerSideApply_whenRecreateAndDryRunIsInvalid_deletesChild(t *testing.
 	}
 	if preconditions == nil || preconditions.ResourceVersion == nil || *preconditions.ResourceVersion != observed.GetResourceVersion() {
 		t.Errorf("expected the resourceVersion precondition %q in the delete request, got %v", observed.GetResourceVersion(), preconditions)
+	}
+	if lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired)) != nil {
+		t.Error("expected no cache entry after the delete")
+	}
+}
+
+// The update dry run returns Invalid because the desired child is not valid,
+// for example a value is not in an enum. The create dry run also returns
+// Invalid. Apply must keep the working child and return an error.
+func TestServerSideApply_whenRecreateAndDryRunIsInvalidAndCreateDryRunIsInvalid_returnsErrorAndKeepsChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-both-invalid", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-both-invalid", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, newInvalid(desired.GetName(), "unsupported value")
+	}
+	f.createErr = newInvalid(desired.GetName(), "unsupported value")
+	cleanupCacheEntry(t, f.client, desired)
+
+	err := applyRecreate(t, f, parent, observed, desired)
+
+	if !apierrors.IsInvalid(errors.Unwrap(err)) {
+		t.Errorf("expected a wrapped Invalid error, got %v", err)
+	}
+	if f.deleted {
+		t.Error("expected no delete when the create dry-run is invalid")
+	}
+	if lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired)) != nil {
+		t.Error("expected no cache entry when the create dry-run is invalid")
 	}
 }

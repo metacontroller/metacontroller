@@ -53,19 +53,30 @@ func SetMatchLabels(t testing.TB, obj *unstructured.Unstructured, labels map[str
 // CreateCRD generates a quick-and-dirty CRD for use in tests,
 // and installs it in the test environment's API server.
 func (f *Fixture) CreateCRD(kind string, scope apiextensionsv1.ResourceScope) (*apiextensionsv1.CustomResourceDefinition, *dynamicclientset.ResourceClient) {
-	return f.createCRD(kind, scope, true)
+	return f.createCRD(kind, scope, true, nil)
+}
+
+// CreateCRDWithSchema creates a CRD with the given OpenAPI schema. The API
+// server validates each object of the CRD against this schema.
+func (f *Fixture) CreateCRDWithSchema(kind string, scope apiextensionsv1.ResourceScope, schema *apiextensionsv1.JSONSchemaProps) (*apiextensionsv1.CustomResourceDefinition, *dynamicclientset.ResourceClient) {
+	return f.createCRD(kind, scope, true, schema)
 }
 
 // CreateCRDWithoutStatusSubresource generates a quick-and-dirty CRD for use in tests, but without 'Status' subresource
 // and installs it in the test environment's API server.
 func (f *Fixture) CreateCRDWithoutStatusSubresource(kind string, scope apiextensionsv1.ResourceScope) (*apiextensionsv1.CustomResourceDefinition, *dynamicclientset.ResourceClient) {
-	return f.createCRD(kind, scope, false)
+	return f.createCRD(kind, scope, false, nil)
 }
 
-func (f *Fixture) createCRD(kind string, scope apiextensionsv1.ResourceScope, withSubresourceStatus bool) (*apiextensionsv1.CustomResourceDefinition, *dynamicclientset.ResourceClient) {
+func (f *Fixture) createCRD(kind string, scope apiextensionsv1.ResourceScope, withSubresourceStatus bool, schema *apiextensionsv1.JSONSchemaProps) (*apiextensionsv1.CustomResourceDefinition, *dynamicclientset.ResourceClient) {
 	singular := strings.ToLower(kind)
 	plural := singular + "s"
-	xPreserveUnknownFields := true
+	if schema == nil {
+		xPreserveUnknownFields := true
+		schema = &apiextensionsv1.JSONSchemaProps{
+			XPreserveUnknownFields: &xPreserveUnknownFields,
+		}
+	}
 	var subresources *apiextensionsv1.CustomResourceSubresources
 	if withSubresourceStatus {
 		subresources = &apiextensionsv1.CustomResourceSubresources{
@@ -92,9 +103,7 @@ func (f *Fixture) createCRD(kind string, scope apiextensionsv1.ResourceScope, wi
 					Served:  true,
 					Storage: true,
 					Schema: &apiextensionsv1.CustomResourceValidation{
-						OpenAPIV3Schema: &apiextensionsv1.JSONSchemaProps{
-							XPreserveUnknownFields: &xPreserveUnknownFields,
-						},
+						OpenAPIV3Schema: schema,
 					},
 					Subresources: subresources,
 				},

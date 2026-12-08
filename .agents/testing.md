@@ -91,7 +91,7 @@ Framework files in `test/integration/framework/`:
 |------|------|
 | `main.go` | `TestMain`, `TestMainWithTargetLabelSelector`, `ApiserverConfig`; starts envtest and the metacontroller server |
 | `fixture.go` | `Fixture`, `NewFixture`, `TearDown`, `Wait`, `CreateNamespace` |
-| `crd.go` | `CreateCRD`, `UnstructuredCRD` |
+| `crd.go` | `CreateCRD`, `CreateCRDWithSchema` (a CRD with an OpenAPI schema), `UnstructuredCRD` |
 | `metacontroller.go` | `CreateCompositeController`, `CreateDecoratorController`, `CRDResourceRule` |
 | `webhook.go` | `ServeWebhook` |
 | `secret.go` | Secrets for the authorization suites |

@@ -22,7 +22,9 @@ import (
 	"fmt"
 
 	dynamicclientset "metacontroller/pkg/dynamic/clientset"
+	"metacontroller/pkg/logging"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -55,4 +57,94 @@ func ssaDryRunMatches(ctx context.Context, client *dynamicclientset.ResourceClie
 		return false, fmt.Errorf("UID changed during dry run for server-side apply, expected UID %s but got UID %s", observed.GetUID(), dryRunPatched.GetUID())
 	}
 	return DeepEqual(sanitizeForSSACompare(dryRunPatched).UnstructuredContent(), sanitizeForSSACompare(observed).UnstructuredContent()), nil
+}
+
+// ssaRecreateDecision tells ServerSideApply what to do with an existing child
+// for the Recreate and RollingRecreate update methods.
+type ssaRecreateDecision int
+
+const (
+	// ssaRecreateKeep keeps the child and stores a cache entry. Metacontroller
+	// does not examine the child again until the child or the desired child
+	// changes.
+	ssaRecreateKeep ssaRecreateDecision = iota
+	// ssaRecreateDelete deletes the child. The next sync creates it from the
+	// desired child.
+	ssaRecreateDelete
+)
+
+// recreateDecision examines an existing child for a server-side apply
+// recreate. It sends two dry-run requests to the API server. A dry-run
+// request does not change the object.
+//
+// The first request is an update of the child. If the result is equal to the
+// child, Metacontroller keeps the child.
+//
+// The second request is a create of the desired child. It is necessary
+// because the update dry run can pass when a create fails. The update merges
+// the fields of other field managers. Also, an Invalid error from the update
+// can mean that the update changes an immutable field, or that the desired
+// child is not valid.
+//
+// If the function returns an error, Metacontroller must keep the child and
+// must not store a cache entry. The work queue then tries the sync again
+// after a delay.
+func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperation) (ssaRecreateDecision, error) {
+	equal, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
+	switch {
+	case err == nil && equal:
+		logging.Logger.Info("Skipping delete and recreate, no changes detected in dry run", "parent", op.parent, "child", op.desired)
+		return ssaRecreateKeep, nil
+	case err == nil:
+		// The update changes the child. Examine the create below.
+	case apierrors.IsInvalid(err):
+		// The API server rejects an update that changes an immutable field,
+		// for example the spec of a Pod. A new child can have this change. The
+		// create dry run below examines if the desired child is valid.
+		logging.Logger.Info("Dry run rejected the update for server-side apply, examining the create of a new child", "parent", op.parent, "child", op.desired, "reason", err.Error())
+	case apierrors.IsConflict(err) || apierrors.IsNotFound(err):
+		// The child changed or is not available after we read it. The
+		// informer can filter the event, for example for a status change. A
+		// NotFound error can also occur when the API server does not serve
+		// the API version of the child for a short time. Then the child does
+		// not change, and no event comes. If the child is deleted, the next
+		// sync creates it.
+		return ssaRecreateKeep, fmt.Errorf("child changed or not found during dry run for server-side apply: %w", err)
+	case apierrors.IsBadRequest(err) || apierrors.IsForbidden(err):
+		logging.Logger.Error(err, "Dry run failed due to bad request or forbidden error, this likely means the desired object is invalid or would be rejected by admission controllers, skipping update to avoid potential delete of existing child", "parent", op.parent, "child", op.desired)
+		return ssaRecreateKeep, nil
+	default:
+		logging.Logger.Error(err, "Dry run failed for server-side apply, retrying on next reconciliation loop to avoid potential delete of existing child if the error is transient", "parent", op.parent, "child", op.desired)
+		return ssaRecreateKeep, fmt.Errorf("dry run failed for server-side apply: %w", err)
+	}
+
+	if err := ssaCreateDryRun(ctx, h.client, h.ssaOptions.FieldManager, op.desired); err != nil {
+		logging.Logger.Error(err, "Create dry run failed for server-side apply, keeping the existing child", "parent", op.parent, "child", op.desired)
+		return ssaRecreateKeep, err
+	}
+	return ssaRecreateDelete, nil
+}
+
+// ssaCreateDryRun sends desired as a create dry-run request. Desired is the
+// object that the next sync creates after the delete. It must not have a
+// resourceVersion or a UID.
+//
+// The API server validates the object and runs the validating admission
+// before it examines if the object exists. Thus a valid object gets an
+// AlreadyExists error while the old child exists. The function returns nil
+// for AlreadyExists. It also returns nil if the create passes, because then
+// the old child does not exist. It returns an error for all other results.
+func ssaCreateDryRun(ctx context.Context, client *dynamicclientset.ResourceClient, fieldManager string, desired *unstructured.Unstructured) error {
+	_, err := client.Namespace(desired.GetNamespace()).Create(ctx, desired, metav1.CreateOptions{
+		FieldManager: fieldManager,
+		DryRun:       []string{metav1.DryRunAll},
+	})
+	switch {
+	case err == nil, apierrors.IsAlreadyExists(err):
+		return nil
+	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err), apierrors.IsForbidden(err):
+		return fmt.Errorf("the API server rejects the desired child as a new object: %w", err)
+	default:
+		return fmt.Errorf("create dry run failed for server-side apply: %w", err)
+	}
 }

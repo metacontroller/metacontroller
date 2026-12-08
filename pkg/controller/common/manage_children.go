@@ -461,53 +461,24 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			defer storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
 			return h.childUpdateOnDelete(ctx, op)
 		case v1alpha1.ChildUpdateRecreate, v1alpha1.ChildUpdateRollingRecreate:
-			// run a dry run with server-side apply to check if the update would cause any changes. If it doesn't cause any changes, we can skip the delete and recreate process
-			// which can be disruptive for some resources like Jobs and Pods. If it does cause changes, we will proceed with the delete and recreate process as before.
-			equal, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
-			if apierrors.IsInvalid(err) {
-				// The dry run is an update of the existing child. The API server
-				// rejects an update that changes an immutable field, for example
-				// the spec of a Pod. A new child can have this change, and the
-				// Recreate method exists for this case. Thus delete the child.
-				// The next sync creates it from the desired child.
-				logging.Logger.Info("Dry run rejected the update for server-side apply, recreating the child", "parent", op.parent, "child", op.desired, "reason", err.Error())
-				equal, err = false, nil
-			}
+			// Dry-run requests examine if the child must change, and if the
+			// API server accepts the desired child as a new object. A delete
+			// and recreate can disturb some resources, for example Jobs and
+			// Pods.
+			decision, err := h.recreateDecision(ctx, op)
 			if err != nil {
-				if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-					// The child changed or is not available after we read it.
-					// The informer can filter the event, for example for a status
-					// change. A NotFound error can also occur when the API server
-					// does not serve the API version of the child for a short time.
-					// Then the child does not change, and no event comes.
-					// Return an error. The work queue then tries the sync again
-					// after a delay. If the child is deleted, that sync creates it.
-					return fmt.Errorf("child changed or not found during dry run for server-side apply: %w", err)
-				}
-				if apierrors.IsBadRequest(err) || apierrors.IsForbidden(err) {
-					logging.Logger.Error(err, "Dry run failed due to bad request or forbidden error, this likely means the desired object is invalid or would be rejected by admission controllers, skipping update to avoid potential delete of existing child", "parent", op.parent, "child", op.desired)
-					storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
-					return nil
-				}
-				logging.Logger.Error(err, "Dry run failed for server-side apply, retrying on next reconciliation loop to avoid potential delete of existing child if the error is transient", "parent", op.parent, "child", op.desired)
-				return fmt.Errorf("dry run failed for server-side apply: %w", err)
+				return err
 			}
-
-			if equal {
-				logging.Logger.Info("Skipping delete and recreate, no changes detected in dry run", "parent", op.parent, "child", op.desired)
+			if decision == ssaRecreateKeep {
 				storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
 				return nil
 			}
 
-			// The resourceVersion precondition stops the delete if another
-			// client changed the child after the dry run.
-			//
-			// The next sync creates the child only from op.desired. The new
-			// child does not keep the fields of other field managers. The dry
-			// run merged these fields, so the create can fail although the dry
-			// run passed. See docs/src/api/apply.md.
-			err = h.childUpdateRecreate(ctx, op, ssaRecreateDeleteOptions(op.observed))
-			if err != nil {
+			// The UID and resourceVersion preconditions stop the delete if
+			// another client changed the child after the dry run. The next sync
+			// creates the child only from op.desired. The create dry run
+			// examined this object before the delete. See docs/src/api/apply.md.
+			if err := h.childUpdateRecreate(ctx, op, ssaRecreateDeleteOptions(op.observed)); err != nil {
 				return err
 			}
 			lastUpdatedCache.Delete(cacheKeyName) // we delete from the cache as we are recreating the object, so the previous generation and hash will no longer be valid
