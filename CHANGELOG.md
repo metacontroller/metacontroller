@@ -1,3 +1,10 @@
+# [4.22.0](https://github.com/metacontroller/metacontroller/compare/v4.21.3...v4.22.0) (2026-12-08)
+
+
+### Features
+
+* **controller:** [#77](https://github.com/metacontroller/metacontroller/issues/77) - add deleteParent to the sync hook response ([#1360](https://github.com/metacontroller/metacontroller/issues/1360)) ([4ed4284](https://github.com/metacontroller/metacontroller/commit/4ed4284ffff64868db1a30109a52c49270f9932a)), closes [#875](https://github.com/metacontroller/metacontroller/issues/875) — @grzesuav
+
 ## [4.21.3](https://github.com/metacontroller/metacontroller/compare/v4.21.2...v4.21.3) (2026-12-07)
 
 
