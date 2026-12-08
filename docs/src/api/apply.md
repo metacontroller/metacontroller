@@ -323,8 +323,9 @@ If the create dry-run in step 3 returns an Invalid, BadRequest, or Forbidden
 error, Metacontroller does not delete the child. It logs the error and tries
 the sync again after a delay. The old child stays until the hook returns a
 valid child. Other errors from the create dry-run also keep the child.
-Note: the old child exists during the create dry-run. A `ResourceQuota` that
-the old child fills can make the create dry-run fail with a Forbidden error.
+The old child exists during the create dry-run, so the create dry-run can
+exceed a full `ResourceQuota`. The delete gives the quota back. Thus for a
+Forbidden error about an exceeded quota, Metacontroller deletes the child.
 
 If the API server rejects the update dry-run with a BadRequest or Forbidden
 error, Metacontroller does not delete the child. It logs the error. An

@@ -537,3 +537,48 @@ func TestServerSideApply_whenRecreateAndDryRunIsInvalidAndCreateDryRunIsInvalid_
 		t.Error("expected no cache entry when the create dry-run is invalid")
 	}
 }
+
+// The old child uses the quota while it exists, so the create dry run exceeds
+// a full ResourceQuota. The delete gives the quota back, so Apply must delete
+// the child.
+func TestServerSideApply_whenRecreateAndCreateDryRunExceedsQuota_deletesChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-quota", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-quota", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	f.createErr = apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(),
+		errors.New("exceeded quota: test-quota, requested: count/test=1, used: count/test=1, limited: count/test=1"))
+	cleanupCacheEntry(t, f.client, desired)
+
+	err := applyRecreate(t, f, parent, observed, desired)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.deleted {
+		t.Error("expected a delete of the child when the create dry-run exceeds a quota")
+	}
+}
+
+// A Forbidden error that is not about a quota, for example from an admission
+// webhook, must keep the child.
+func TestServerSideApply_whenRecreateAndCreateDryRunIsForbidden_returnsErrorAndKeepsChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-forbidden", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-forbidden", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	f.createErr = apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(),
+		errors.New("admission webhook denied the request"))
+	cleanupCacheEntry(t, f.client, desired)
+
+	err := applyRecreate(t, f, parent, observed, desired)
+
+	if !apierrors.IsForbidden(errors.Unwrap(err)) {
+		t.Errorf("expected a wrapped Forbidden error, got %v", err)
+	}
+	if f.deleted {
+		t.Error("expected no delete when an admission webhook forbids the create")
+	}
+}

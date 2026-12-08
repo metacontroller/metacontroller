@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	dynamicclientset "metacontroller/pkg/dynamic/clientset"
 	"metacontroller/pkg/logging"
@@ -142,9 +143,22 @@ func ssaCreateDryRun(ctx context.Context, client *dynamicclientset.ResourceClien
 	switch {
 	case err == nil, apierrors.IsAlreadyExists(err):
 		return nil
+	case isQuotaExceeded(err):
+		// The old child uses the quota while it exists. The delete gives the
+		// quota back, so the create after the delete can pass.
+		logging.Logger.Info("Create dry run exceeds a quota for server-side apply, the delete gives the quota back", "child", desired, "reason", err.Error())
+		return nil
 	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err), apierrors.IsForbidden(err):
 		return fmt.Errorf("the API server rejects the desired child as a new object: %w", err)
 	default:
 		return fmt.Errorf("create dry run failed for server-side apply: %w", err)
 	}
+}
+
+// isQuotaExceeded returns true if err is the Forbidden error that the
+// ResourceQuota admission plugin returns for a full quota. The API server
+// does not give a reason for this case, so the function examines the
+// message.
+func isQuotaExceeded(err error) bool {
+	return apierrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota")
 }
