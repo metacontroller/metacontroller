@@ -493,15 +493,3 @@ func (m childClaimMap) setParentRevision(apiGroup, kind, name string, pr *parent
 func claimMapKey(apiGroup, kind string) string {
 	return fmt.Sprintf("%s.%s", kind, apiGroup)
 }
-
-// addControllerUIDLabel adds the controller-uid label with the UID of the
-// parent to each child that does not have this label. A child with labels
-// that are not valid is not changed. The sync loop reports that error later.
-func addControllerUIDLabel(parent *unstructured.Unstructured, children []*unstructured.Unstructured) {
-	for _, child := range children {
-		if child == nil {
-			continue
-		}
-		_, _ = desiredChildLabels(parent, child, true)
-	}
-}
