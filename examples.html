@@ -199,7 +199,9 @@ of built-in APIs like ReplicaSet.</p>
 is an alternative to <a href="https://kubernetes.io/docs/concepts/workloads/controllers/jobs-run-to-completion/">Job</a>
 that gives each Pod a unique index, like StatefulSet.
 It shows how to write a CompositeController in Python, and also demonstrates
-<a href="./api/compositecontroller.html#generate-selector">selector generation</a>.</p>
+<a href="./api/compositecontroller.html#generate-selector">selector generation</a>.
+It also shows how a sync hook can delete a finished parent with
+<a href="./api/compositecontroller.html#delete-the-parent"><code>deleteParent</code></a>.</p>
 <h2 id="decoratorcontroller"><a class="header" href="#decoratorcontroller">DecoratorController</a></h2>
 <p><a href="./api/decoratorcontroller.html">DecoratorController</a>
 is an API provided by Metacontroller, designed to facilitate

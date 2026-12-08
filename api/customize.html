@@ -184,6 +184,7 @@ API references for details on <code>v2</code> naming).</p>
 </tbody></table>
 <p>The <code>relatedResources</code> field should contain a flat list of objects,
 not an associative array.</p>
+<p>The customize hook response has no <code>deleteParent</code> field.</p>
 <p>Each <code>ResourceRule</code> object should be a JSON object with the following fields:</p>
 <table><thead><tr><th>Field</th><th>Description</th></tr></thead><tbody>
 <tr><td><code>apiVersion</code></td><td>The API <code>&lt;group&gt;/&lt;version&gt;</code> of the parent resource, or just <code>&lt;version&gt;</code> for core APIs. (e.g. <code>v1</code>, <code>apps/v1</code>, <code>batch/v1</code>)</td></tr>
