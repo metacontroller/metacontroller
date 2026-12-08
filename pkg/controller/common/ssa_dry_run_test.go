@@ -314,3 +314,38 @@ func TestServerSideApply_whenRecreateAndChildChangesBeforeDelete_returnsConflict
 		t.Errorf("expected UID precondition %q in the delete request, got %+v", observed.GetUID(), preconditions)
 	}
 }
+
+// The dry run returns NotFound. The child can be deleted, or the API server
+// does not serve the API version of the child for a short time. Apply must
+// return the error, so that the work queue tries the sync again.
+func TestServerSideApply_whenRecreateAndDryRunNotFound_returnsErrorAndDoesNotDeleteChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-not-found", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-not-found", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewNotFound(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName())
+	}
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRecreateStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired,
+	})
+
+	if !apierrors.IsNotFound(errors.Unwrap(err)) {
+		t.Errorf("expected a wrapped NotFound error, got %v", err)
+	}
+	if f.deleted {
+		t.Error("expected no delete when the dry-run returns NotFound")
+	}
+	if lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired)) != nil {
+		t.Error("expected no cache entry when the dry-run returns NotFound")
+	}
+}

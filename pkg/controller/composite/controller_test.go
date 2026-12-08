@@ -440,6 +440,7 @@ func Test_parentController_sync_whenChildErrorAndParentConflict_returnsChildErro
 			}, TestName, nil)
 		})
 	}, true)
+	t.Cleanup(parentInformer.Close)
 	// The resource map does not know this kind, so ManageChildren returns an
 	// error for this child.
 	child := &unstructured.Unstructured{}

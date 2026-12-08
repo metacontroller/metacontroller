@@ -465,17 +465,15 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			// which can be disruptive for some resources like Jobs and Pods. If it does cause changes, we will proceed with the delete and recreate process as before.
 			equal, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
 			if err != nil {
-				if apierrors.IsNotFound(err) {
-					// The child is gone. The informer sends a delete event, and
-					// the next sync creates the child again.
-					logging.Logger.Info("Not updating, child deleted during dry run for server-side apply", "parent", op.parent, "child", op.desired)
-					return nil
-				}
-				if apierrors.IsConflict(err) {
-					// The child changed after we read it. The informer can filter
-					// the event, for example for a status change. Return an error.
-					// The work queue then tries the sync again after a delay.
-					return fmt.Errorf("child changed during dry run for server-side apply: %w", err)
+				if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
+					// The child changed or is not available after we read it.
+					// The informer can filter the event, for example for a status
+					// change. A NotFound error can also occur when the API server
+					// does not serve the API version of the child for a short time.
+					// Then the child does not change, and no event comes.
+					// Return an error. The work queue then tries the sync again
+					// after a delay. If the child is deleted, that sync creates it.
+					return fmt.Errorf("child changed or not found during dry run for server-side apply: %w", err)
 				}
 				if apierrors.IsBadRequest(err) || apierrors.IsForbidden(err) {
 					logging.Logger.Error(err, "Dry run failed due to bad request or forbidden error, this likely means the desired object is invalid or would be rejected by admission controllers, skipping update to avoid potential delete of existing child", "parent", op.parent, "child", op.desired)
