@@ -51,9 +51,13 @@ kubectl patch $cs nginx-backend --type=merge -p '{"spec":{"template":{"metadata"
 echo "Wait until RollingRecreate replaces each Pod with the new template..."
 until [[ "$(kubectl get po -l app=nginx,component=backend -o 'jsonpath={range .items[*]}{.metadata.annotations.rollout} {end}')" == "v2 v2 " ]]; do sleep 1; done
 
-echo "Wait for 2 Pods to be Ready and for the condition Updated=True..."
-until [[ "$(kubectl get $cs nginx-backend -o 'jsonpath={.status.readyReplicas}')" -eq 2 && \
-  "$(kubectl get $cs nginx-backend -o 'jsonpath={.status.conditions[?(@.type=="Updated")].status}')" == "True" ]]; do sleep 1; done
+echo "Wait for the condition Updated=True..."
+until [[ "$(kubectl get $cs nginx-backend -o 'jsonpath={.status.conditions[?(@.type=="Updated")].status}')" == "True" ]]; do sleep 1; done
+
+echo "Wait for 2 Pods with the new template to be Ready..."
+# Read the template and the Ready condition of the Pods in one request. The
+# status of the parent can show the Ready count from before the replacement.
+until [[ "$(kubectl get po -l app=nginx,component=backend -o 'jsonpath={range .items[*]}{.metadata.annotations.rollout}={.status.conditions[?(@.type=="Ready")].status} {end}')" == "v2=True v2=True " ]]; do sleep 1; done
 
 echo "Expect that RollingRecreate replaced each Pod..."
 uid0_after="$(kubectl get po nginx-backend-0 -o 'jsonpath={.metadata.uid}')"

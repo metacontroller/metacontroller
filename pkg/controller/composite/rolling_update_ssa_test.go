@@ -28,6 +28,7 @@ import (
 	commonv1 "metacontroller/pkg/controller/common/api/v1"
 	commonv2 "metacontroller/pkg/controller/common/api/v2"
 	v1 "metacontroller/pkg/controller/composite/api/v1"
+	dynamicapply "metacontroller/pkg/dynamic/apply"
 	dynamicobject "metacontroller/pkg/dynamic/object"
 	. "metacontroller/pkg/internal/testutils/common"
 
@@ -216,9 +217,9 @@ func TestSyncRollingUpdate_whenSSAMovesChild_requeuesParentAfterDelay(t *testing
 	}
 }
 
-// Admission rejects the dry-run of the check with Forbidden. A later try gets
-// the same error, so the rollout does not sync the parent again after a delay.
-func TestSyncRollingUpdate_whenSSADryRunIsForbidden_doesNotRequeueParent(t *testing.T) {
+// Admission rejects the dry-run of the check with Forbidden. A later try can
+// get the same error, so the rollout syncs the parent again after a long delay.
+func TestSyncRollingUpdate_whenSSADryRunIsForbidden_requeuesParentAfterLongDelay(t *testing.T) {
 	pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) {
 		return nil, apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, "rolling-dry-run-forbidden-a", errors.New("denied"))
 	})
@@ -237,8 +238,40 @@ func TestSyncRollingUpdate_whenSSADryRunIsForbidden_doesNotRequeueParent(t *test
 		t.Fatal(err)
 	}
 	requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutWaiting")
+	if got, ok := queue.addedAfter["rolling-ns/parent-dry-run-forbidden"]; !ok || got != rolloutCheckErrorRequeueDelay {
+		t.Errorf("expected a requeue of the parent after %v, got %v", rolloutCheckErrorRequeueDelay, queue.addedAfter)
+	}
+}
+
+// With dynamic apply, the check sends no request. A bad last-applied
+// annotation gives a local error. ManageChildren returns the same error, and
+// the work queue tries again with a backoff. Thus the rollout does not requeue
+// the parent.
+func TestSyncRollingUpdate_whenDynamicApplyCheckFails_doesNotRequeueParent(t *testing.T) {
+	pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) {
+		t.Fatal("expected no request")
+		return nil, nil
+	})
+	pc.ssaOptions = nil
+	parent := newSSARollingTestParent("parent-dynamic-check-fails")
+	childA := newSSARollingTestChild(parent, "rolling-dynamic-check-fails-a", "new")
+	childB := newSSARollingTestChild(parent, "rolling-dynamic-check-fails-b", "new")
+	revisions := newSSARollingTestRevisions(parent, []*unstructured.Unstructured{childA, childB}, []string{childA.GetName()}, []string{childB.GetName()})
+	observedA := newSSARollingTestObserved(parent, childA)
+	observedA.SetAnnotations(map[string]string{dynamicapply.LastAppliedAnnotation: "{not json"})
+	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{
+		observedA,
+		newSSARollingTestObserved(parent, newSSARollingTestChild(parent, childB.GetName(), "old")),
+	})
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutWaiting")
 	if len(queue.addedAfter) != 0 {
-		t.Errorf("expected no requeue of the parent for a Forbidden dry-run, got %v", queue.addedAfter)
+		t.Errorf("expected no requeue of the parent for a local error, got %v", queue.addedAfter)
 	}
 }
 

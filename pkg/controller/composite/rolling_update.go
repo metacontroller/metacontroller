@@ -41,11 +41,18 @@ const updatedConditionType = "Updated"
 // again when the rollout needs a sync and maybe no informer event comes.
 const rolloutRequeueDelay = 5 * time.Second
 
+// rolloutCheckErrorRequeueDelay is the delay before Metacontroller syncs the
+// parent again after a check error that is not temporary. A later try can get
+// the same error. But the live apply can succeed, for example if a webhook
+// rejects only dry-run requests. Then the next sync finds the child in the
+// cache. The long delay prevents many requests that get the same error.
+const rolloutCheckErrorRequeueDelay = time.Minute
+
 // childCheckError is an error from the check that examines if a child on
 // the latest revision is updated. It is an error from the API server or from
-// the transport. The error does not mean that the child is not updated. If
-// the error is temporary, the rollout syncs the parent again after a delay.
-// See isTemporaryCheckError.
+// the transport. The error does not mean that the child is not updated. The
+// rollout syncs the parent again after a delay. The delay is short if the
+// error is temporary. See isTemporaryCheckError.
 type childCheckError struct {
 	err error
 }
@@ -55,12 +62,11 @@ func (e *childCheckError) Error() string { return e.err.Error() }
 func (e *childCheckError) Unwrap() error { return e.err }
 
 // isTemporaryCheckError returns true if a later try of the check can pass
-// without a change of the child or of the desired child. Examples are a
+// soon without a change of the child or of the desired child. Examples are a
 // timeout, too many requests, a server error, a Conflict after a status change
 // of the child, and an error from the transport. The function returns false
 // for other errors from the API server, for example BadRequest, Forbidden, or
-// Invalid. A later try gets the same error. A change of the child or of the
-// desired child starts a new sync.
+// Invalid. A later try can get the same error.
 func isTemporaryCheckError(err error) bool {
 	var status apierrors.APIStatus
 	if !errors.As(err, &status) {
@@ -170,11 +176,15 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 				// the informer event starts the next sync. An error of the
 				// check can be temporary, and maybe no event comes. Do not
 				// return the error, because then ManageChildren does not run.
-				// Do not sync again for an error that a later try also gets,
-				// for example Forbidden from an admission webhook.
+				// For an error that a later try can also get, for example
+				// Forbidden from an admission webhook, use a long delay.
 				var checkErr *childCheckError
-				if errors.As(err, &checkErr) && isTemporaryCheckError(checkErr.err) {
-					pc.enqueueParentObjectAfter(latest.parent, rolloutRequeueDelay)
+				if errors.As(err, &checkErr) {
+					delay := rolloutCheckErrorRequeueDelay
+					if isTemporaryCheckError(checkErr.err) {
+						delay = rolloutRequeueDelay
+					}
+					pc.enqueueParentObjectAfter(latest.parent, delay)
 				}
 				return nil
 			}
@@ -258,7 +268,15 @@ func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *p
 			update := latest.desiredChildMap.FindGroupKindName(groupKind, name)
 			upToDate, err := pc.childIsUpToDate(ctx, latest.parent, child, update, true)
 			if err != nil {
-				return &childCheckError{err: fmt.Errorf("can't check if child %v %v is updated: %w", ck.Kind, name, err)}
+				err = fmt.Errorf("can't check if child %v %v is updated: %w", ck.Kind, name, err)
+				// With dynamic apply, the check sends no request. Its error
+				// is local, for example a bad last-applied annotation.
+				// ManageChildren returns the same error, and the work queue
+				// tries again with a backoff.
+				if pc.ssaOptions == nil || pc.ssaOptions.Strategy != common.ApplyStrategyServerSideApply {
+					return err
+				}
+				return &childCheckError{err: err}
 			}
 			if !upToDate {
 				return fmt.Errorf("child %v %v is not updated yet", ck.Kind, name)

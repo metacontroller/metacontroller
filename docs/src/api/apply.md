@@ -365,7 +365,9 @@ For a child kind with a generation, a change to only the labels, annotations,
 or status of the child does not cause a new try. Some kinds have no
 generation, for example a ConfigMap. For these kinds, each change of the
 child causes a new try. A new UID of the child or a restart of Metacontroller
-also causes a new try.
+also causes a new try. In a rolling update, the rollout check sends its own
+dry-run. If this dry-run succeeds and shows a change, for example after a
+change of the admission policy, the next sync also causes a new try.
 
 The new child contains only the fields of the desired child. It does not keep
 the fields that other field managers set on the old child. The update dry-run

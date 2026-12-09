@@ -115,6 +115,14 @@ func ChildIsUpToDate(
 	}
 
 	equal, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
+	if err == nil && !equal && ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash) {
+		// The entry is from a sync that did not apply, for example after a
+		// Forbidden dry-run. Such an entry stops ServerSideApply.Apply until
+		// the child or the desired child changes. Now the API server accepts
+		// the dry-run, for example after a change of the admission policy.
+		// Remove the entry, so that Apply examines the child again.
+		lastUpdatedCache.Delete(cacheKey)
+	}
 	if apierrors.IsInvalid(err) && isRecreateMethod(method) && desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash) {
 		// ServerSideApply.Apply keeps such a child for the Recreate
 		// methods. See recreateDecision and issue 1376. The rollout check

@@ -527,3 +527,47 @@ func TestChildIsUpToDate_whenSSADryRunIsInvalidAndMethodIsInPlace_returnsError(t
 		t.Errorf("expected an Invalid error, got %v", err)
 	}
 }
+
+// Apply did not apply the desired child, because admission rejected the
+// dry-run with Forbidden. The entry stops Apply. Then the admission policy
+// changes, and the dry-run of the rollout check succeeds with a diff. The
+// check removes the entry, so that Apply examines the child again.
+func TestChildIsUpToDate_whenSSADryRunSucceedsAfterRejection_removesCacheEntry(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-allowed-after-rejection", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-allowed-after-rejection", "old"), 1)
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), errors.New("denied"))
+	}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRollingRecreateStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := lastUpdateCacheKey(f.client, desired)
+	if _, ok := lastUpdatedCache.Load(key); !ok {
+		t.Fatal("expected a cache entry after the rejected dry-run")
+	}
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingRecreate, parent, observed, desired, true)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upToDate {
+		t.Error("expected the child to be not up to date")
+	}
+	if _, ok := lastUpdatedCache.Load(key); ok {
+		t.Error("expected no cache entry after the dry-run succeeded with a diff")
+	}
+}
