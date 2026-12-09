@@ -295,6 +295,9 @@ type lastUpdate struct {
 	// false if Metacontroller stored the entry without an apply, for example
 	// after the API server rejected the dry run, or for the OnDelete method.
 	applied bool
+	// method is the update method of the sync that stored the entry. Apply
+	// uses the entry only for the same method.
+	method v1alpha1.ChildUpdateMethod
 }
 
 type LastUpdateCache struct {
@@ -302,11 +305,11 @@ type LastUpdateCache struct {
 }
 
 // Set stores an entry for a child that has the desired child of hash.
-func (c *LastUpdateCache) Set(key string, hash uint64, generation int64, resourceVersion string, uid types.UID) {
-	c.set(key, hash, generation, resourceVersion, uid, true)
+func (c *LastUpdateCache) Set(key string, method v1alpha1.ChildUpdateMethod, hash uint64, generation int64, resourceVersion string, uid types.UID) {
+	c.set(key, method, hash, generation, resourceVersion, uid, true)
 }
 
-func (c *LastUpdateCache) set(key string, hash uint64, generation int64, resourceVersion string, uid types.UID, applied bool) {
+func (c *LastUpdateCache) set(key string, method v1alpha1.ChildUpdateMethod, hash uint64, generation int64, resourceVersion string, uid types.UID, applied bool) {
 	if c == nil {
 		return
 	}
@@ -316,6 +319,7 @@ func (c *LastUpdateCache) set(key string, hash uint64, generation int64, resourc
 		resourceversion:    resourceVersion,
 		uid:                uid,
 		applied:            applied,
+		method:             method,
 	})
 }
 
@@ -446,9 +450,10 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		return err
 	}
 	cacheKeyName := lastUpdateCacheKey(h.client, op.desired)
+	method := op.updateStrategy.GetMethod(h.client.Group, h.client.Kind)
 
 	storeState := func(generation int64, resourceVersion string, uid types.UID) {
-		lastUpdatedCache.Set(cacheKeyName, desiredHash, generation, resourceVersion, uid)
+		lastUpdatedCache.Set(cacheKeyName, method, desiredHash, generation, resourceVersion, uid)
 		logging.Logger.Info("Cache updated", "name", cacheKeyName)
 	}
 	// storeNotApplied stores a cache entry after Metacontroller did not apply
@@ -457,7 +462,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	// rejected dry run does not change the child.
 	storeNotApplied := func() {
 		applied := desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKeyName, op.observed, desiredHash)
-		lastUpdatedCache.set(cacheKeyName, desiredHash, op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID(), applied)
+		lastUpdatedCache.set(cacheKeyName, method, desiredHash, op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID(), applied)
 		logging.Logger.Info("Cache updated", "name", cacheKeyName, "applied", applied)
 	}
 
@@ -467,13 +472,17 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			return nil
 		}
 
-		if !isCacheInvalid(lastUpdatedCache, cacheKeyName, op.observed, desiredHash) {
+		// An entry from a sync with another update method does not stop
+		// this sync. For example, an OnDelete sync does not update the
+		// child. A rolling update must update it.
+		lastUpdated, ok := lastUpdatedCache.Load(cacheKeyName)
+		if ok && lastUpdated.method == method && !isCacheInvalid(lastUpdatedCache, cacheKeyName, op.observed, desiredHash) {
 			// Cache is valid, no need to apply server-side apply since there are no changes detected, we can skip the update to avoid unnecessary API calls and potential conflicts
 			return nil
 		}
 
 		// Check the update strategy for this child kind.
-		switch method := op.updateStrategy.GetMethod(h.client.Group, h.client.Kind); method {
+		switch method {
 		case v1alpha1.ChildUpdateOnDelete, "":
 			defer storeNotApplied()
 			return h.childUpdateOnDelete(ctx, op)

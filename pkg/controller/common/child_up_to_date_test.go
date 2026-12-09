@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+	dynamicapply "metacontroller/pkg/dynamic/apply"
 	. "metacontroller/pkg/internal/testutils/common"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -104,7 +105,7 @@ func TestChildIsUpToDate_whenSSACacheMissAndNoDryRun_returnsFalseWithoutRequest(
 	}
 }
 
-func TestChildIsUpToDate_whenSSACacheMissAndDryRunIsEqual_returnsTrueAndFillsCache(t *testing.T) {
+func TestChildIsUpToDate_whenSSACacheMissAndDryRunIsEqual_returnsTrueWithoutCacheEntry(t *testing.T) {
 	f := newSSATestFixture(t)
 	parent := newTestParent()
 	desired := newDesiredChild("child-dry-run-equal", "value")
@@ -121,8 +122,50 @@ func TestChildIsUpToDate_whenSSACacheMissAndDryRunIsEqual_returnsTrueAndFillsCac
 			t.Fatalf("call %d: expected the child to be up to date", i)
 		}
 	}
-	if f.dryRunCount != 1 {
-		t.Errorf("expected 1 dry-run request, the second call must use the cache, got %d", f.dryRunCount)
+	if f.dryRunCount != 2 {
+		t.Errorf("expected 2 dry-run requests, a dry-run must not fill the cache, got %d", f.dryRunCount)
+	}
+	if _, ok := lastUpdatedCache.Load(lastUpdateCacheKey(f.client, desired)); ok {
+		t.Error("expected no cache entry after a dry-run")
+	}
+}
+
+// A child that dynamic apply created has the last-applied annotation. The
+// dry-run ignores the annotation and finds that the child matches. Apply must
+// still send a live request. The request removes the annotation and takes
+// ownership of the fields.
+func TestServerSideApply_whenChildIsUpToDateByDryRun_sendsLivePatch(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-migrated", "value")
+	observed := newObservedChild(parent, desired, 1)
+	observed.SetAnnotations(map[string]string{dynamicapply.LastAppliedAnnotation: "{}"})
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !upToDate {
+		t.Fatal("expected the child to be up to date after the dry-run")
+	}
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRollingInPlaceStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired.DeepCopy(),
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if livePatches := f.patchCount - f.dryRunCount; livePatches != 2 {
+		t.Errorf("expected 2 live requests, one to remove the annotation and one to apply, got %d", livePatches)
 	}
 }
 
@@ -226,5 +269,47 @@ func TestChildIsUpToDate_whenSSACacheEntryIsSkipped_sendsDryRun(t *testing.T) {
 	}
 	if f.dryRunCount != 1 {
 		t.Errorf("expected 1 dry-run request, got %d", f.dryRunCount)
+	}
+}
+
+// An OnDelete sync stores a skipped cache entry. Then the update method
+// changes to a rolling method. The desired child and the observed child do
+// not change. Apply must not use the OnDelete entry and must update the child.
+func TestServerSideApply_whenMethodChangesFromOnDeleteToRollingInPlace_sendsLivePatch(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-method-change", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-method-change", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateOnDeleteStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired.DeepCopy(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.patchCount != 0 {
+		t.Fatalf("expected no request for OnDelete, got %d", f.patchCount)
+	}
+
+	err = applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRollingInPlaceStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired.DeepCopy(),
+	})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if livePatches := f.patchCount - f.dryRunCount; livePatches != 1 {
+		t.Errorf("expected 1 live request, got %d", livePatches)
 	}
 }

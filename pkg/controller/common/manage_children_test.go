@@ -238,7 +238,7 @@ func TestIsCacheInvalid(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cache := NewLastUpdateCache()
 			if tt.cachedEntry != nil {
-				cache.Set(cacheKey, tt.cachedEntry.hash, tt.cachedEntry.resourcegeneration, tt.cachedEntry.resourceversion, tt.cachedEntry.uid)
+				cache.Set(cacheKey, tt.cachedEntry.method, tt.cachedEntry.hash, tt.cachedEntry.resourcegeneration, tt.cachedEntry.resourceversion, tt.cachedEntry.uid)
 			}
 			got := isCacheInvalid(cache, cacheKey, tt.observed, tt.desiredHash)
 			if got != tt.wantInvalid {

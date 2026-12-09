@@ -75,6 +75,11 @@ func isAppliedCacheEntry(cache *LastUpdateCache, cacheKeyName string) bool {
 // valid entry and dryRun is true, the function sends a server-side apply
 // dry-run request and compares the result with observed. If dryRun is false,
 // the function returns false and sends no request.
+//
+// The function does not store a cache entry after a dry-run. The comparison
+// ignores managedFields and the last-applied annotation of dynamic apply. An
+// entry would stop ServerSideApply.Apply. Then Apply does not remove the
+// annotation and does not take ownership of the fields.
 func ChildIsUpToDate(
 	ctx context.Context,
 	client *dynamicclientset.ResourceClient,
@@ -106,12 +111,5 @@ func ChildIsUpToDate(
 		return false, nil
 	}
 
-	equal, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
-	if err != nil {
-		return false, err
-	}
-	if equal {
-		lastUpdatedCache.Set(cacheKeyName, desiredHash, observed.GetGeneration(), observed.GetResourceVersion(), observed.GetUID())
-	}
-	return equal, nil
+	return ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
 }
