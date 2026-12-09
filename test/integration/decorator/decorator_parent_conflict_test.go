@@ -29,6 +29,7 @@ import (
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
 	v1 "metacontroller/pkg/controller/decorator/api/v1"
+	dynamicclientset "metacontroller/pkg/dynamic/clientset"
 	"metacontroller/test/integration/framework"
 )
 
@@ -52,6 +53,13 @@ func TestParentUpdateConflict_whenStatusChangeIsIgnored_createsChildAtRetry(t *t
 	parentCRD, parentClient := f.CreateCRD("ParentUpdateConflictParent", apiextensions.NamespaceScoped)
 	childCRD, childClient := f.CreateCRD("ParentUpdateConflictChild", apiextensions.NamespaceScoped)
 
+	// statusWrite is the result of the status write in the first hook call.
+	type statusWrite struct {
+		oldResourceVersion string
+		newResourceVersion string
+		err                error
+	}
+	statusWrites := make(chan statusWrite, 1)
 	var hookCalls atomic.Int32
 	hook := f.ServeWebhook(func(body []byte) ([]byte, error) {
 		req := v1.DecoratorHookRequest{}
@@ -61,14 +69,13 @@ func TestParentUpdateConflict_whenStatusChangeIsIgnored_createsChildAtRetry(t *t
 		if hookCalls.Add(1) == 1 {
 			// Change only the status of the parent while the sync runs. This
 			// makes the resourceVersion of the parent in the sync old.
-			parent, err := parentClient.Namespace(ns).Get(context.TODO(), req.Object.GetName(), metav1.GetOptions{})
+			newResourceVersion, err := writeParentStatus(parentClient.Namespace(ns), req.Object.GetName())
+			statusWrites <- statusWrite{
+				oldResourceVersion: req.Object.GetResourceVersion(),
+				newResourceVersion: newResourceVersion,
+				err:                err,
+			}
 			if err != nil {
-				return nil, err
-			}
-			if err := unstructured.SetNestedField(parent.Object, "other-client", "status", "writer"); err != nil {
-				return nil, err
-			}
-			if _, err := parentClient.Namespace(ns).UpdateStatus(context.TODO(), parent, metav1.UpdateOptions{}); err != nil {
 				return nil, err
 			}
 		}
@@ -104,4 +111,35 @@ func TestParentUpdateConflict_whenStatusChangeIsIgnored_createsChildAtRetry(t *t
 	if got := hookCalls.Load(); got < 2 {
 		t.Errorf("sync hook calls = %d, want at least 2", got)
 	}
+	// Make sure that the status write of the first hook call succeeded and
+	// changed the resourceVersion. If not, the retry can come from the hook
+	// error and not from the parent update conflict.
+	select {
+	case write := <-statusWrites:
+		if write.err != nil {
+			t.Fatalf("status write in the first hook call failed: %v", write.err)
+		}
+		if write.newResourceVersion == write.oldResourceVersion {
+			t.Errorf("status write did not change the resourceVersion %q", write.oldResourceVersion)
+		}
+	default:
+		t.Fatal("the first hook call did not write the parent status")
+	}
+}
+
+// writeParentStatus changes only the status of the parent. It returns the new
+// resourceVersion of the parent.
+func writeParentStatus(client *dynamicclientset.ResourceClient, name string) (string, error) {
+	parent, err := client.Get(context.TODO(), name, metav1.GetOptions{})
+	if err != nil {
+		return "", err
+	}
+	if err := unstructured.SetNestedField(parent.Object, "other-client", "status", "writer"); err != nil {
+		return "", err
+	}
+	result, err := client.UpdateStatus(context.TODO(), parent, metav1.UpdateOptions{})
+	if err != nil {
+		return "", err
+	}
+	return result.GetResourceVersion(), nil
 }
