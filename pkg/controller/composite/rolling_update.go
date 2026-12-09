@@ -18,9 +18,11 @@ package composite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"metacontroller/pkg/controller/common"
 	"metacontroller/pkg/controller/common/api"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -33,6 +35,23 @@ import (
 )
 
 const updatedConditionType = "Updated"
+
+// rolloutRequeueDelay is the delay before Metacontroller syncs the parent
+// again when the rollout needs a sync and maybe no informer event comes.
+const rolloutRequeueDelay = 5 * time.Second
+
+// childCheckError is an error from the check that examines if a child on
+// the latest revision is updated. Usually it is an error from the API server
+// or from the transport, for example a timeout or a Conflict after a status
+// change of the child. The error does not mean that the child is not
+// updated. Thus the rollout syncs the parent again after a delay.
+type childCheckError struct {
+	err error
+}
+
+func (e *childCheckError) Error() string { return e.err.Error() }
+
+func (e *childCheckError) Unwrap() error { return e.err }
 
 func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisions []*parentRevision, observedChildren api.ObjectMap) error {
 	// Reconcile the set of existing child claims in ControllerRevisions.
@@ -125,6 +144,14 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 				if err := dynamicobject.SetCondition(latest.syncResult.Status, updatedCondition); err != nil {
 					return err
 				}
+				// A child that is not updated or not happy changes later, and
+				// the informer event starts the next sync. An error of the
+				// check can be temporary, and maybe no event comes. Do not
+				// return the error, because then ManageChildren does not run.
+				var checkErr *childCheckError
+				if errors.As(err, &checkErr) {
+					pc.enqueueParentObjectAfter(latest.parent, rolloutRequeueDelay)
+				}
 				return nil
 			}
 
@@ -132,6 +159,21 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 			// Remove it from all other revisions.
 			for _, pr := range parentRevisions[1:] {
 				pr.removeChild(apiGroup, kind, name)
+			}
+
+			// With server-side apply, the moved child can already match the
+			// latest desired child. This occurs after a restart of
+			// Metacontroller, because the cache is empty and the loop above
+			// sends no dry-run. Then Apply does not change the child, and the
+			// ControllerRevision update does not start a sync. A status change
+			// of the parent also does not start a sync if the controller sets
+			// ignoreStatusChanges. Thus sync the
+			// parent again after a delay. A dry-run for each candidate child
+			// can find such a child before the move. But it sends more
+			// requests on each sync while the rollout waits, and a requeue
+			// also covers other cases where Apply changes nothing.
+			if pc.ssaOptions != nil && pc.ssaOptions.Strategy == common.ApplyStrategyServerSideApply {
+				pc.enqueueParentObjectAfter(latest.parent, rolloutRequeueDelay)
 			}
 
 			// We've done our one move for this sync pass.
@@ -192,7 +234,7 @@ func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *p
 			update := latest.desiredChildMap.FindGroupKindName(groupKind, name)
 			upToDate, err := pc.childIsUpToDate(ctx, latest.parent, child, update, true)
 			if err != nil {
-				return fmt.Errorf("can't check if child %v %v is updated: %w", ck.Kind, name, err)
+				return &childCheckError{err: fmt.Errorf("can't check if child %v %v is updated: %w", ck.Kind, name, err)}
 			}
 			if !upToDate {
 				return fmt.Errorf("child %v %v is not updated yet", ck.Kind, name)

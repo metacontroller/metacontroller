@@ -1,0 +1,215 @@
+/*
+Copyright 2026 Metacontroller authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package composite
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+	"metacontroller/pkg/controller/common"
+	commonv1 "metacontroller/pkg/controller/common/api/v1"
+	commonv2 "metacontroller/pkg/controller/common/api/v2"
+	v1 "metacontroller/pkg/controller/composite/api/v1"
+	dynamicobject "metacontroller/pkg/dynamic/object"
+	. "metacontroller/pkg/internal/testutils/common"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic/fake"
+	clientgotesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/util/workqueue"
+)
+
+// recordingQueue records the items that AddAfter receives.
+type recordingQueue struct {
+	workqueue.TypedRateLimitingInterface[string]
+	addedAfter map[string]time.Duration
+}
+
+func (q *recordingQueue) AddAfter(item string, duration time.Duration) {
+	q.addedAfter[item] = duration
+}
+
+// newSSARollingTestController returns a parentController with the
+// server-side-apply strategy. Each patch request gets the result of
+// patchResult.
+func newSSARollingTestController(t *testing.T, patchResult func() (runtime.Object, error)) (*parentController, *recordingQueue) {
+	t.Helper()
+	_, _, dynClient, parentClient, parentInformer := newDefaultControllerClientsAndInformers(func(client *fake.FakeDynamicClient) {
+		client.PrependReactor("patch", "*", func(clientgotesting.Action) (bool, runtime.Object, error) {
+			result, err := patchResult()
+			return true, result, err
+		})
+	}, false)
+	queue := &recordingQueue{TypedRateLimitingInterface: NewDefaultWorkQueue(), addedAfter: map[string]time.Duration{}}
+	t.Cleanup(queue.ShutDown)
+	pc := &parentController{
+		dynClient:      dynClient,
+		parentClient:   parentClient,
+		parentInformer: parentInformer,
+		queue:          queue,
+		ssaOptions: &common.ApplyOptions{
+			Strategy:     common.ApplyStrategyServerSideApply,
+			FieldManager: "metacontroller",
+		},
+		updateStrategy: updateStrategyMap{
+			claimMapKey(TestGroup, TestKind): {Method: v1alpha1.ChildUpdateRollingInPlace},
+		},
+	}
+	return pc, queue
+}
+
+// newSSARollingTestRevisions returns a latest revision that claims
+// latestClaims and an older revision that claims olderClaims. The latest
+// revision wants all children in desired.
+func newSSARollingTestRevisions(parent *unstructured.Unstructured, desired []*unstructured.Unstructured, latestClaims, olderClaims []string) []*parentRevision {
+	claims := func(names []string) *v1alpha1.ControllerRevision {
+		revision := &v1alpha1.ControllerRevision{}
+		if len(names) > 0 {
+			revision.Children = []v1alpha1.ControllerRevisionChildren{{APIGroup: TestGroup, Kind: TestKind, Names: names}}
+		}
+		return revision
+	}
+	latest := &parentRevision{
+		parent:          parent,
+		revision:        claims(latestClaims),
+		syncResult:      &v1.CompositeHookResponse{Status: map[string]interface{}{}, Children: desired},
+		desiredChildMap: commonv1.MakeRelativeObjectMap(parent, desired),
+	}
+	older := &parentRevision{
+		parent:   parent,
+		revision: claims(olderClaims),
+	}
+	return []*parentRevision{latest, older}
+}
+
+func newSSARollingTestChild(parent *unstructured.Unstructured, name, value string) *unstructured.Unstructured {
+	child := NewUnstructured(TestAPIVersion, TestKind, parent.GetNamespace(), name)
+	child.Object["spec"] = map[string]interface{}{"key": value}
+	return child
+}
+
+// newSSARollingTestObserved returns the child as the API server stores it.
+func newSSARollingTestObserved(parent, desired *unstructured.Unstructured) *unstructured.Unstructured {
+	observed := desired.DeepCopy()
+	observed.SetOwnerReferences([]metav1.OwnerReference{*common.MakeControllerRef(parent)})
+	observed.SetUID(types.UID("uid-" + desired.GetName()))
+	observed.SetGeneration(1)
+	observed.SetResourceVersion("1")
+	return observed
+}
+
+func requireUpdatedCondition(t *testing.T, status map[string]interface{}, reason string) {
+	t.Helper()
+	condition, err := dynamicobject.GetStatusCondition(map[string]interface{}{"status": status}, updatedConditionType)
+	if err != nil || condition == nil {
+		t.Fatalf("expected the condition %s, got %v, %v", updatedConditionType, condition, err)
+	}
+	if condition.Reason != reason {
+		t.Fatalf("expected the reason %s, got %s (%s)", reason, condition.Reason, condition.Message)
+	}
+}
+
+func newSSARollingTestParent(name string) *unstructured.Unstructured {
+	parent := NewUnstructured("example.com/v1", "Parent", "rolling-ns", name)
+	parent.SetUID(types.UID("uid-" + name))
+	return parent
+}
+
+// The dry-run of a child on the latest revision fails with a timeout. No
+// informer event comes for this error. The rollout must sync the parent
+// again after a delay.
+func TestSyncRollingUpdate_whenSSADryRunFails_requeuesParentAfterDelay(t *testing.T) {
+	pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) {
+		return nil, apierrors.NewServerTimeout(schema.GroupResource{Group: TestGroup, Resource: TestResource}, "patch", 1)
+	})
+	parent := newSSARollingTestParent("parent-dry-run-fails")
+	childA := newSSARollingTestChild(parent, "rolling-dry-run-fails-a", "new")
+	childB := newSSARollingTestChild(parent, "rolling-dry-run-fails-b", "new")
+	revisions := newSSARollingTestRevisions(parent, []*unstructured.Unstructured{childA, childB}, []string{childA.GetName()}, []string{childB.GetName()})
+	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{
+		newSSARollingTestObserved(parent, childA),
+		newSSARollingTestObserved(parent, newSSARollingTestChild(parent, childB.GetName(), "old")),
+	})
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutWaiting")
+	if got, ok := queue.addedAfter["rolling-ns/parent-dry-run-fails"]; !ok || got != rolloutRequeueDelay {
+		t.Errorf("expected a requeue of the parent after %v, got %v", rolloutRequeueDelay, queue.addedAfter)
+	}
+}
+
+// The child on the latest revision is not updated yet. The update of the
+// child starts an informer event, so the rollout does not requeue the parent.
+func TestSyncRollingUpdate_whenSSAChildIsNotUpdated_doesNotRequeueParent(t *testing.T) {
+	parent := newSSARollingTestParent("parent-not-updated")
+	childA := newSSARollingTestChild(parent, "rolling-not-updated-a", "new")
+	childB := newSSARollingTestChild(parent, "rolling-not-updated-b", "new")
+	dryRunResult := newSSARollingTestObserved(parent, childA)
+	dryRunResult.SetGeneration(2)
+	pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) { return dryRunResult.DeepCopy(), nil })
+	revisions := newSSARollingTestRevisions(parent, []*unstructured.Unstructured{childA, childB}, []string{childA.GetName()}, []string{childB.GetName()})
+	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{
+		newSSARollingTestObserved(parent, newSSARollingTestChild(parent, childA.GetName(), "old")),
+		newSSARollingTestObserved(parent, newSSARollingTestChild(parent, childB.GetName(), "old")),
+	})
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutWaiting")
+	if len(queue.addedAfter) != 0 {
+		t.Errorf("expected no requeue, got %v", queue.addedAfter)
+	}
+}
+
+// After a restart, the cache is empty. The rollout moves a child that
+// already matches the latest desired child. Apply does not change the child,
+// so no informer event comes. The rollout must sync the parent again after a
+// delay.
+func TestSyncRollingUpdate_whenSSAMovesChild_requeuesParentAfterDelay(t *testing.T) {
+	pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) {
+		t.Error("expected no patch request")
+		return nil, nil
+	})
+	parent := newSSARollingTestParent("parent-moves-child")
+	childA := newSSARollingTestChild(parent, "rolling-moves-child-a", "value")
+	revisions := newSSARollingTestRevisions(parent, []*unstructured.Unstructured{childA}, nil, []string{childA.GetName()})
+	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{newSSARollingTestObserved(parent, childA)})
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutProgressing")
+	if got, ok := queue.addedAfter["rolling-ns/parent-moves-child"]; !ok || got != rolloutRequeueDelay {
+		t.Errorf("expected a requeue of the parent after %v, got %v", rolloutRequeueDelay, queue.addedAfter)
+	}
+}
