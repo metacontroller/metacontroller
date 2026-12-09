@@ -1,3 +1,12 @@
+## [4.22.4](https://github.com/metacontroller/metacontroller/compare/v4.22.3...v4.22.4) (2026-12-09)
+
+
+### Bug Fixes
+
+* **controller:** [#1375](https://github.com/metacontroller/metacontroller/issues/1375) - sync the decorator parent again after an update conflict ([#1386](https://github.com/metacontroller/metacontroller/issues/1386)) ([71dc46c](https://github.com/metacontroller/metacontroller/commit/71dc46caf843e1f789cf4ea2dcb96b96f71dd3db)) — @grzesuav
+
+* **ssa:** [#1037](https://github.com/metacontroller/metacontroller/issues/1037) - recreate a changed child after the server-side apply dry-run ([#1366](https://github.com/metacontroller/metacontroller/issues/1366)) ([db1b9ad](https://github.com/metacontroller/metacontroller/commit/db1b9ada99a8238186203db4a570b90789b7501d)), closes [#1374](https://github.com/metacontroller/metacontroller/issues/1374) [#1374](https://github.com/metacontroller/metacontroller/issues/1374) [#1374](https://github.com/metacontroller/metacontroller/issues/1374) [#1376](https://github.com/metacontroller/metacontroller/issues/1376) [#1376](https://github.com/metacontroller/metacontroller/issues/1376) [#1376](https://github.com/metacontroller/metacontroller/issues/1376) — @grzesuav
+
 ## [4.22.3](https://github.com/metacontroller/metacontroller/compare/v4.22.2...v4.22.3) (2026-12-09)
 
 
