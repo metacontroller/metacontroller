@@ -81,9 +81,10 @@ until [[ -n "$(kubectl get events --field-selector "${selector}" -o name)" ]]; d
 done
 
 echo "Check that the delete did not occur before the TTL..."
-# Metacontroller records the event when the delete succeeds. Compare its time
-# with the finish time from the hook. On kind, the hook Pod and Metacontroller
-# use the clock of the same host. The event time has a precision of 1 second.
+# Metacontroller records the event when the API server accepts the delete.
+# Compare the time of the event with the finish time from the hook. On kind,
+# the hook Pod and Metacontroller use the clock of the same host. The event
+# time has a precision of 1 second.
 deleted_at="$(kubectl get events --field-selector "${selector}" -o 'jsonpath={.items[0].lastTimestamp}')"
 elapsed="$(awk -v deleted="$(date -d "${deleted_at}" +%s)" -v start="${finished_at}" 'BEGIN { printf "%.1f", deleted - start }')"
 if awk -v elapsed="${elapsed}" 'BEGIN { exit !(elapsed < 14) }'; then

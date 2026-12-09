@@ -499,7 +499,7 @@ What Metacontroller does:
 | `finalize` call | Ignores `deleteParent`. | None |
 | The parent has `metadata.deletionTimestamp` | Ignores `deleteParent`. | None |
 | The parent has a controller reference, or the resource rule does not allow the delete | Does not delete the parent. Continues the sync with the other fields of the response. | `Warning` `ParentDeleteRefused` |
-| The delete succeeds | Does not apply `attachments`. Does not update the parent. | `Normal` `ParentDeleted` |
+| The API server accepts the delete request | Does not apply `attachments`. Does not update the parent. | `Normal` `ParentDeleted` |
 | The parent changed (conflict) | Does not apply the response. Syncs the parent again after a delay that increases after each failure, or at once when the parent changes again. | None |
 | The parent is already gone | Does nothing. | None |
 | Other error, for example no RBAC permission | Does not apply the response. Tries again. | `Warning` `SyncError` |

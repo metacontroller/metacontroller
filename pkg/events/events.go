@@ -17,8 +17,11 @@ const (
 	ReasonCreateError string = "CreateError"
 	// ReasonInvalidChild marks an event about a desired child that breaks a rule.
 	ReasonInvalidChild string = "InvalidChild"
-	// ReasonParentDeleted marks an event about a parent that Metacontroller
-	// deleted because the sync hook set deleteParent.
+	// ReasonParentDeleted marks an event about a parent for which
+	// Metacontroller sent a delete request, because the sync hook set
+	// deleteParent. The API server accepted the request. The event does not
+	// tell that the parent is gone: a finalizer can keep the parent for some
+	// time.
 	ReasonParentDeleted string = "ParentDeleted"
 	// ReasonParentDeleteRefused marks an event about a parent that
 	// Metacontroller did not delete, although the sync hook set deleteParent.

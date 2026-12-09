@@ -99,6 +99,7 @@ func newDeleteParentTestController(t *testing.T, parent *unstructured.Unstructur
 		finalizeHook:   finalizeHook,
 		logger:         logging.Logger,
 	}
+	t.Cleanup(pc.queue.ShutDown)
 	return pc, fakeClient, recorder
 }
 

@@ -177,6 +177,14 @@ func (pc *parentController) syncRevisions(ctx context.Context, parent *unstructu
 		}
 	}
 
+	// Do not change the rollout if the parent will be deleted. If the delete
+	// fails, the revisions keep their claims on the children. handleDeleteParent
+	// makes the same decision and stops the sync, so the result needs no
+	// children.
+	if decision, _ := decideDeleteParent(parent, latest.syncResult); decision == deleteParentAllowed {
+		return aggregateRevisionResults(parentRevisions, nil), nil
+	}
+
 	// The rollout compares the desired children with the observed children.
 	// The observed children have the controller-uid label, so add it to the
 	// desired children of each revision before the rollout.

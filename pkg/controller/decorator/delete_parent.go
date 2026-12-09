@@ -50,8 +50,8 @@ func (c *decoratorController) handleDeleteParent(ctx context.Context, parentClie
 	case err != nil:
 		return true, err
 	case deleted:
-		c.logger.V(2).Info("Deleted parent because the sync hook set deleteParent", "kind", parent.GetKind(), "object", klog.KObj(parent))
-		c.eventRecorder.Event(parent, corev1.EventTypeNormal, events.ReasonParentDeleted, "Deleted the parent because the sync hook set deleteParent")
+		c.logger.V(2).Info("Sent the delete request for the parent because the sync hook set deleteParent", "kind", parent.GetKind(), "object", klog.KObj(parent))
+		c.eventRecorder.Event(parent, corev1.EventTypeNormal, events.ReasonParentDeleted, "Sent the delete request for the parent because the sync hook set deleteParent. A finalizer can keep the parent for some time")
 	default:
 		c.logger.V(4).Info("Parent was already deleted", "kind", parent.GetKind(), "object", klog.KObj(parent))
 	}
