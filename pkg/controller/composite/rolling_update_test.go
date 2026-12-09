@@ -18,7 +18,6 @@ package composite
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -216,14 +215,19 @@ func TestAddControllerUIDLabel_whenChildHasLabel_keepsValue(t *testing.T) {
 }
 
 // newLastChildRollout returns a parent controller and revisions in which the
-// latest revision already claims the only child. observed is the observed
-// state of the child.
-func newLastChildRollout(t *testing.T, observed func(*unstructured.Unstructured)) (*parentController, []*parentRevision, api.ObjectMap) {
+// latest revision already claims the only child. The child type uses the
+// strategy. observed changes the observed state of the child. If observed
+// returns nil, the child is not observed.
+func newLastChildRollout(
+	t *testing.T,
+	strategy *v1alpha1.CompositeControllerChildUpdateStrategy,
+	observed func(*unstructured.Unstructured) *unstructured.Unstructured,
+) (*parentController, []*parentRevision, api.ObjectMap) {
 	t.Helper()
 	parent := newRollingTestObject("example.com/v1", "Parent", "ns", "parent")
 	child := newRollingTestObject("example.com/v1", "Child", "ns", "child")
 	pc := &parentController{updateStrategy: updateStrategyMap{
-		claimMapKey("example.com", "Child"): {Method: v1alpha1.ChildUpdateRollingRecreate},
+		claimMapKey("example.com", "Child"): strategy,
 	}}
 	latest := &parentRevision{
 		parent: parent,
@@ -243,65 +247,168 @@ func newLastChildRollout(t *testing.T, observed func(*unstructured.Unstructured)
 	if err != nil {
 		t.Fatal(err)
 	}
-	observed(observedChild)
-	return pc, []*parentRevision{latest}, commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{observedChild})
+	var observedChildren []*unstructured.Unstructured
+	if observedChild = observed(observedChild); observedChild != nil {
+		observedChildren = append(observedChildren, observedChild)
+	}
+	return pc, []*parentRevision{latest}, commonv2.MakeUniformObjectMap(parent, observedChildren)
 }
 
-// updatedCondition returns the status and the reason of the Updated condition.
-func updatedCondition(t *testing.T, status map[string]interface{}) (string, string) {
+// getUpdatedCondition returns the Updated condition from the status.
+func getUpdatedCondition(t *testing.T, status map[string]interface{}) *dynamicobject.StatusCondition {
 	t.Helper()
-	conditions, _, err := unstructured.NestedSlice(status, "conditions")
+	condition, err := dynamicobject.GetStatusCondition(map[string]interface{}{"status": status}, updatedConditionType)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range conditions {
-		condition, ok := c.(map[string]interface{})
-		if ok && condition["type"] == updatedConditionType {
-			return fmt.Sprint(condition["status"]), fmt.Sprint(condition["reason"])
-		}
+	if condition == nil {
+		t.Fatal("no Updated condition")
 	}
-	t.Fatal("no Updated condition")
-	return "", ""
+	return condition
 }
 
-// The latest revision claims all children, but RollingRecreate deleted the
-// last child and a finalizer holds it. Before the fix, the parent had
-// Updated=True.
-func TestSyncRollingUpdate_whenLastChildIsTerminating_setsUpdatedFalse(t *testing.T) {
-	pc, revisions, observed := newLastChildRollout(t, func(child *unstructured.Unstructured) {
-		now := metav1.Now()
-		child.SetDeletionTimestamp(&now)
-	})
-
-	if err := pc.syncRollingUpdate(context.Background(), revisions, observed); err != nil {
+func setChildCondition(t *testing.T, child *unstructured.Unstructured, conditionType, status string) {
+	t.Helper()
+	condition := &dynamicobject.StatusCondition{Type: conditionType, Status: status}
+	if err := dynamicobject.SetStatusCondition(child.UnstructuredContent(), condition); err != nil {
 		t.Fatal(err)
-	}
-
-	status, reason := updatedCondition(t, revisions[0].syncResult.Status)
-	if status != "False" || reason != "RolloutWaiting" {
-		t.Errorf("expected Updated=False with reason RolloutWaiting, got Updated=%v with reason %v", status, reason)
 	}
 }
 
-func TestSyncRollingUpdate_whenLastChildIsUpdated_setsUpdatedTrue(t *testing.T) {
-	pc, revisions, observed := newLastChildRollout(t, func(*unstructured.Unstructured) {})
-
-	if err := pc.syncRollingUpdate(context.Background(), revisions, observed); err != nil {
+func setChildObservedGeneration(t *testing.T, child *unstructured.Unstructured, generation, observedGeneration int64) {
+	t.Helper()
+	child.SetGeneration(generation)
+	if err := unstructured.SetNestedField(child.Object, observedGeneration, "status", "observedGeneration"); err != nil {
 		t.Fatal(err)
 	}
+}
 
-	status, reason := updatedCondition(t, revisions[0].syncResult.Status)
-	if status != "True" || reason != "OnLatestRevision" {
-		t.Errorf("expected Updated=True with reason OnLatestRevision, got Updated=%v with reason %v", status, reason)
+// The latest revision claims all children. syncRollingUpdate sets Updated=True
+// only when the last child is also updated and passes the checks.
+func TestSyncRollingUpdate_whenLatestRevisionClaimsAllChildren_setsUpdatedFromLastChild(t *testing.T) {
+	trueStatus := "True"
+	recreate := &v1alpha1.CompositeControllerChildUpdateStrategy{Method: v1alpha1.ChildUpdateRollingRecreate}
+	inPlace := &v1alpha1.CompositeControllerChildUpdateStrategy{Method: v1alpha1.ChildUpdateRollingInPlace}
+	readyCheck := &v1alpha1.CompositeControllerChildUpdateStrategy{
+		Method: v1alpha1.ChildUpdateRollingRecreate,
+		StatusChecks: v1alpha1.ChildUpdateStatusChecks{
+			Conditions: []v1alpha1.StatusConditionCheck{{Type: "Ready", Status: &trueStatus}},
+		},
+	}
+	tests := []struct {
+		name          string
+		strategy      *v1alpha1.CompositeControllerChildUpdateStrategy
+		observed      func(*unstructured.Unstructured) *unstructured.Unstructured
+		wantStatus    string
+		wantReason    string
+		wantInMessage string
+	}{
+		{
+			name:     "child is updated",
+			strategy: recreate,
+			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {
+				return child
+			},
+			wantStatus:    "True",
+			wantReason:    "OnLatestRevision",
+			wantInMessage: "latest ControllerRevision",
+		},
+		{
+			// RollingRecreate deleted the last child and a finalizer holds it.
+			name:     "child is terminating",
+			strategy: recreate,
+			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {
+				now := metav1.Now()
+				child.SetDeletionTimestamp(&now)
+				return child
+			},
+			wantStatus:    "False",
+			wantReason:    "RolloutWaiting",
+			wantInMessage: "is being deleted",
+		},
+		{
+			name:     "child is not observed",
+			strategy: recreate,
+			observed: func(*unstructured.Unstructured) *unstructured.Unstructured {
+				return nil
+			},
+			wantStatus:    "False",
+			wantReason:    "RolloutWaiting",
+			wantInMessage: "missing child",
+		},
+		{
+			name:     "child fails status check",
+			strategy: readyCheck,
+			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {
+				setChildCondition(t, child, "Ready", "False")
+				return child
+			},
+			wantStatus:    "False",
+			wantReason:    "RolloutWaiting",
+			wantInMessage: "failed status check",
+		},
+		{
+			name:     "child passes status check",
+			strategy: readyCheck,
+			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {
+				setChildCondition(t, child, "Ready", "True")
+				return child
+			},
+			wantStatus:    "True",
+			wantReason:    "OnLatestRevision",
+			wantInMessage: "latest ControllerRevision",
+		},
+		{
+			name:     "RollingInPlace child has not observed latest generation",
+			strategy: inPlace,
+			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {
+				setChildObservedGeneration(t, child, 2, 1)
+				return child
+			},
+			wantStatus:    "False",
+			wantReason:    "RolloutWaiting",
+			wantInMessage: "hasn't observed latest spec",
+		},
+		{
+			name:     "RollingInPlace child has observed latest generation",
+			strategy: inPlace,
+			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {
+				setChildObservedGeneration(t, child, 2, 2)
+				return child
+			},
+			wantStatus:    "True",
+			wantReason:    "OnLatestRevision",
+			wantInMessage: "latest ControllerRevision",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pc, revisions, observed := newLastChildRollout(t, tt.strategy, tt.observed)
+
+			err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			condition := getUpdatedCondition(t, revisions[0].syncResult.Status)
+			if condition.Status != tt.wantStatus || condition.Reason != tt.wantReason {
+				t.Errorf("expected Updated=%v with reason %v, got Updated=%v with reason %v", tt.wantStatus, tt.wantReason, condition.Status, condition.Reason)
+			}
+			if !strings.Contains(condition.Message, tt.wantInMessage) {
+				t.Errorf("expected message with %q, got %q", tt.wantInMessage, condition.Message)
+			}
+		})
 	}
 }
 
 // A sync hook can copy the parent status into its response. Then the status
 // already has the condition Updated=True from an earlier sync.
 func TestSyncRollingUpdate_whenStatusHasUpdatedTrueAndLastChildIsTerminating_setsUpdatedFalseAndKeepsOtherConditions(t *testing.T) {
-	pc, revisions, observed := newLastChildRollout(t, func(child *unstructured.Unstructured) {
+	strategy := &v1alpha1.CompositeControllerChildUpdateStrategy{Method: v1alpha1.ChildUpdateRollingRecreate}
+	pc, revisions, observed := newLastChildRollout(t, strategy, func(child *unstructured.Unstructured) *unstructured.Unstructured {
 		now := metav1.Now()
 		child.SetDeletionTimestamp(&now)
+		return child
 	})
 	revisions[0].syncResult.Status = map[string]interface{}{
 		"conditions": []interface{}{
@@ -310,13 +417,14 @@ func TestSyncRollingUpdate_whenStatusHasUpdatedTrueAndLastChildIsTerminating_set
 		},
 	}
 
-	if err := pc.syncRollingUpdate(revisions, observed); err != nil {
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	status, reason := updatedCondition(t, revisions[0].syncResult.Status)
-	if status != "False" || reason != "RolloutWaiting" {
-		t.Errorf("expected Updated=False with reason RolloutWaiting, got Updated=%v with reason %v", status, reason)
+	condition := getUpdatedCondition(t, revisions[0].syncResult.Status)
+	if condition.Status != "False" || condition.Reason != "RolloutWaiting" {
+		t.Errorf("expected Updated=False with reason RolloutWaiting, got Updated=%v with reason %v", condition.Status, condition.Reason)
 	}
 	other, err := dynamicobject.GetStatusCondition(map[string]interface{}{"status": revisions[0].syncResult.Status}, "Other")
 	if err != nil || other == nil || other.Status != "True" {

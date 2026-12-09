@@ -258,3 +258,138 @@ func (f *Fixture) waitForRollingUpdate(parentClient, childClient *dynamicclients
 		t.Fatalf("rolling update to %q did not complete: %v, last state: %v", want, err, last)
 	}
 }
+
+// RunCompositeRollingUpdateWaitsForLastChild tests that the parent has the
+// condition Updated=True only when the last child is ready. The hook makes one
+// child with the RollingInPlace method, so this child is the last child. The
+// test changes spec.value of the parent. Metacontroller updates the child, but
+// the child does not observe the new generation. The parent must have
+// Updated=False with reason RolloutWaiting. Then the test sets
+// status.observedGeneration of the child to the new generation. The parent
+// must have Updated=True.
+func (f *Fixture) RunCompositeRollingUpdateWaitsForLastChild(namespace, kindPrefix string) {
+	t := f.t
+	t.Helper()
+	labels := map[string]string{SelectorLabel: namespace}
+	childName := namespace + "-a"
+
+	f.CreateNamespace(namespace)
+	parentCRD, parentClient := f.CreateCRD(kindPrefix+"Parent", apiextensions.NamespaceScoped)
+	childCRD, childClient := f.CreateCRD(kindPrefix+"Child", apiextensions.NamespaceScoped)
+	parentClient = parentClient.Namespace(namespace)
+	childClient = childClient.Namespace(namespace)
+
+	hook := f.ServeWebhook(func(body []byte) ([]byte, error) {
+		req := v1.CompositeHookRequest{}
+		if err := json.Unmarshal(body, &req); err != nil {
+			return nil, err
+		}
+		value, _, _ := unstructured.NestedString(req.Parent.Object, "spec", "value")
+		child := UnstructuredCRD(childCRD, childName)
+		child.SetLabels(labels)
+		if err := unstructured.SetNestedField(child.Object, value, "spec", "value"); err != nil {
+			return nil, err
+		}
+		return json.Marshal(v1.CompositeHookResponse{Status: map[string]interface{}{}, Children: []*unstructured.Unstructured{child}})
+	})
+
+	f.createRollingUpdateController(namespace, hook.URL, parentCRD, childCRD, RollingUpdateCase{Method: v1alpha1.ChildUpdateRollingInPlace})
+
+	parent := UnstructuredCRD(parentCRD, namespace)
+	SetMatchLabels(t, parent, labels)
+	if err := unstructured.SetNestedField(parent.Object, "v1", "spec", "value"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parentClient.Create(context.TODO(), parent, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Logf("Waiting for the child with value v1 and Updated=True...")
+	f.waitForLastChildRollout(parentClient, childClient, namespace, childName, "v1", "True", "OnLatestRevision")
+	f.setObservedGeneration(childClient, childName)
+
+	t.Logf("Changing the parent spec to start a rolling update...")
+	err := f.Wait(func() (bool, error) {
+		live, err := parentClient.Get(context.TODO(), namespace, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		if err := unstructured.SetNestedField(live.Object, "v2", "spec", "value"); err != nil {
+			return false, err
+		}
+		if _, err := parentClient.Update(context.TODO(), live, metav1.UpdateOptions{}); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+	if err != nil {
+		t.Fatalf("can't update parent: %v", err)
+	}
+
+	t.Logf("Waiting for the child with value v2 and Updated=False...")
+	f.waitForLastChildRollout(parentClient, childClient, namespace, childName, "v2", "False", "RolloutWaiting")
+
+	t.Logf("Setting the observed generation of the child...")
+	f.setObservedGeneration(childClient, childName)
+	f.waitForLastChildRollout(parentClient, childClient, namespace, childName, "v2", "True", "OnLatestRevision")
+}
+
+// setObservedGeneration sets status.observedGeneration of the child to
+// metadata.generation of the child.
+func (f *Fixture) setObservedGeneration(childClient *dynamicclientset.ResourceClient, childName string) {
+	t := f.t
+	t.Helper()
+	child, err := childClient.Get(context.TODO(), childName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("can't get child %v: %v", childName, err)
+	}
+	_, err = childClient.AtomicStatusUpdate(context.TODO(), child, func(obj *unstructured.Unstructured) bool {
+		if err := unstructured.SetNestedField(obj.Object, obj.GetGeneration(), "status", "observedGeneration"); err != nil {
+			t.Errorf("can't set observedGeneration of child %v: %v", childName, err)
+			return false
+		}
+		return true
+	})
+	if err != nil {
+		t.Fatalf("can't update status of child %v: %v", childName, err)
+	}
+}
+
+// waitForLastChildRollout waits until the child has spec.value equal to
+// wantValue, and the parent has the condition Updated with wantStatus and
+// wantReason.
+func (f *Fixture) waitForLastChildRollout(parentClient, childClient *dynamicclientset.ResourceClient, parentName, childName, wantValue, wantStatus, wantReason string) {
+	t := f.t
+	t.Helper()
+	var last string
+	err := f.Wait(func() (bool, error) {
+		child, err := childClient.Get(context.TODO(), childName, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			last = err.Error()
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if got, _, _ := unstructured.NestedString(child.Object, "spec", "value"); got != wantValue {
+			last = fmt.Sprintf("child %v has spec.value %q", childName, got)
+			return false, nil
+		}
+		live, err := parentClient.Get(context.TODO(), parentName, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		conditions, _, _ := unstructured.NestedSlice(live.Object, "status", "conditions")
+		last = fmt.Sprintf("parent conditions: %v", conditions)
+		for _, c := range conditions {
+			condition, ok := c.(map[string]interface{})
+			if ok && condition["type"] == "Updated" && condition["status"] == wantStatus && condition["reason"] == wantReason {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if err != nil {
+		t.Fatalf("parent does not have Updated=%v with reason %v: %v, last state: %v", wantStatus, wantReason, err, last)
+	}
+}
