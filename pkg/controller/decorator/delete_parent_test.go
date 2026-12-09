@@ -72,6 +72,14 @@ func newDeleteParentTestSelector(allow bool) *decoratorSelector {
 // error of each parent delete. Nil means that the delete succeeds.
 func newDeleteParentTestController(t *testing.T, parent *unstructured.Unstructured, allow bool, syncHook, finalizeHook hooks.Hook, deleteErr error) (*decoratorController, *fake.FakeDynamicClient, *record.FakeRecorder) {
 	t.Helper()
+	return newTestControllerForParent(t, parent, allow, syncHook, finalizeHook, deleteErr, false)
+}
+
+// newTestControllerForParent is newDeleteParentTestController with one more
+// parameter. hasStatusSubresource tells if the parent resource has the status
+// subresource.
+func newTestControllerForParent(t *testing.T, parent *unstructured.Unstructured, allow bool, syncHook, finalizeHook hooks.Hook, deleteErr error, hasStatusSubresource bool) (*decoratorController, *fake.FakeDynamicClient, *record.FakeRecorder) {
+	t.Helper()
 	clientFn := func(fakeClient *fake.FakeDynamicClient) {
 		gvr := schema.GroupVersionResource{Group: TestGroup, Version: TestVersion, Resource: TestResource}
 		require.NoError(t, fakeClient.Tracker().Update(gvr, parent.DeepCopy(), TestNamespace))
@@ -88,7 +96,7 @@ func newDeleteParentTestController(t *testing.T, parent *unstructured.Unstructur
 			return true, nil, nil
 		})
 	}
-	fakeClient, resources, dynClient, _, parentInformersMap := newDefaultControllerClientsAndInformers(clientFn, true, false)
+	fakeClient, resources, dynClient, _, parentInformersMap := newDefaultControllerClientsAndInformers(clientFn, true, hasStatusSubresource)
 	parentInformers := common.NewInformerMap()
 	for gvr, informer := range parentInformersMap {
 		parentInformers.Set(gvr, informer)
