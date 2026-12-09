@@ -292,13 +292,28 @@ type lastUpdate struct {
 	resourcegeneration int64
 	resourceversion    string
 	uid                types.UID
+	// applied is true if the child has the desired child of hash. It is
+	// false if Metacontroller stored the entry without an apply, for example
+	// after the API server rejected the dry run, or for the OnDelete method.
+	applied bool
 }
 
 type LastUpdateCache struct {
 	SyncMap[string, *lastUpdate]
 }
 
+// Set stores an entry for a child that has the desired child of hash.
 func (c *LastUpdateCache) Set(key string, hash uint64, generation int64, resourceVersion string, uid types.UID) {
+	c.set(key, hash, generation, resourceVersion, uid, true)
+}
+
+// setNotApplied stores an entry for a child that Metacontroller did not
+// change to the desired child of hash.
+func (c *LastUpdateCache) setNotApplied(key string, hash uint64, generation int64, resourceVersion string, uid types.UID) {
+	c.set(key, hash, generation, resourceVersion, uid, false)
+}
+
+func (c *LastUpdateCache) set(key string, hash uint64, generation int64, resourceVersion string, uid types.UID, applied bool) {
 	if c == nil {
 		return
 	}
@@ -307,6 +322,7 @@ func (c *LastUpdateCache) Set(key string, hash uint64, generation int64, resourc
 		resourcegeneration: generation,
 		resourceversion:    resourceVersion,
 		uid:                uid,
+		applied:            applied,
 	})
 }
 
@@ -443,6 +459,12 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		lastUpdatedCache.Set(cacheKeyName, desiredHash, generation, resourceVersion, uid)
 		logging.Logger.Info("Cache updated", "name", cacheKeyName)
 	}
+	// storeNotApplied stores a cache entry for a child that does not have the
+	// desired child.
+	storeNotApplied := func() {
+		lastUpdatedCache.setNotApplied(cacheKeyName, desiredHash, op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
+		logging.Logger.Info("Cache updated", "name", cacheKeyName, "applied", false)
+	}
 
 	if op.observed != nil {
 		if op.observed.GetDeletionTimestamp() != nil {
@@ -458,7 +480,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		// Check the update strategy for this child kind.
 		switch method := op.updateStrategy.GetMethod(h.client.Group, h.client.Kind); method {
 		case v1alpha1.ChildUpdateOnDelete, "":
-			defer storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
+			defer storeNotApplied()
 			return h.childUpdateOnDelete(ctx, op)
 		case v1alpha1.ChildUpdateRecreate, v1alpha1.ChildUpdateRollingRecreate:
 			// Dry-run requests examine if the child must change, and if the
@@ -470,20 +492,26 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			if err != nil {
 				return err
 			}
-			if decision == ssaRecreateKeep {
+			switch decision {
+			case ssaRecreateKeep:
 				storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
 				return nil
+			case ssaRecreateKeepNotApplied:
+				storeNotApplied()
+				return nil
+			case ssaRecreateDelete:
+				// The UID and resourceVersion preconditions stop the delete if
+				// another client changed the child after the dry run. The next
+				// sync creates the child only from op.desired. The create dry run
+				// examined this object before the delete. See
+				// docs/src/api/apply.md.
+				if err := deleteForSSARecreate(ctx, h.client, op); err != nil {
+					return err
+				}
+				lastUpdatedCache.Delete(cacheKeyName) // we delete from the cache as we are recreating the object, so the previous generation and hash will no longer be valid
+				return nil
 			}
-
-			// The UID and resourceVersion preconditions stop the delete if
-			// another client changed the child after the dry run. The next sync
-			// creates the child only from op.desired. The create dry run
-			// examined this object before the delete. See docs/src/api/apply.md.
-			if err := deleteForSSARecreate(ctx, h.client, op); err != nil {
-				return err
-			}
-			lastUpdatedCache.Delete(cacheKeyName) // we delete from the cache as we are recreating the object, so the previous generation and hash will no longer be valid
-			return nil
+			return fmt.Errorf("unknown server-side apply recreate decision %d", decision)
 
 		case v1alpha1.ChildUpdateInPlace, v1alpha1.ChildUpdateRollingInPlace:
 			// check if observed object hast last applied annotation

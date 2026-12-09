@@ -700,3 +700,80 @@ func TestServerSideApply_whenRecreateAndWebhookDenialMentionsQuota_returnsErrorA
 		t.Error("expected no delete when a webhook denial mentions a quota")
 	}
 }
+
+// The API server rejects the update dry-run with Forbidden. Metacontroller
+// keeps the child, but the child does not have the desired child. Later the
+// dry-run returns Invalid. The hook requested this change, so Apply must send
+// the create dry-run and delete the child.
+func TestServerSideApply_whenRecreateAndInvalidAfterForbidden_deletesChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-invalid-after-forbidden", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-invalid-after-forbidden", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), errors.New("denied"))
+	}
+	cleanupCacheEntry(t, f.client, desired)
+	if err := applyRecreate(t, f, parent, observed, desired.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	if f.deleted {
+		t.Fatal("expected no delete after a Forbidden dry-run")
+	}
+	changed := observed.DeepCopy()
+	changed.SetGeneration(2)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, newInvalid(desired.GetName(), "field is immutable")
+	}
+	f.createErr = newAlreadyExists(desired.GetName())
+
+	err := applyRecreate(t, f, parent, changed, desired.DeepCopy())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.createCount != 1 {
+		t.Errorf("expected 1 create dry-run request, got %d", f.createCount)
+	}
+	if !f.deleted {
+		t.Error("expected a delete, because the child never had the desired child")
+	}
+}
+
+// The OnDelete method stores a cache entry without an apply. Later the method
+// changes to Recreate, and the dry-run returns Invalid. Apply must send the
+// create dry-run and delete the child.
+func TestServerSideApply_whenRecreateAndInvalidAfterOnDelete_deletesChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-invalid-after-on-delete", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-invalid-after-on-delete", "old"), 1)
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateOnDeleteStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed := observed.DeepCopy()
+	changed.SetGeneration(2)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, newInvalid(desired.GetName(), "field is immutable")
+	}
+	f.createErr = newAlreadyExists(desired.GetName())
+
+	err = applyRecreate(t, f, parent, changed, desired.DeepCopy())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.deleted {
+		t.Error("expected a delete, because the OnDelete method did not apply the desired child")
+	}
+}

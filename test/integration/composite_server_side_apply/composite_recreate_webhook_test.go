@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,6 +62,9 @@ type recreateWebhookCase struct {
 	// wantDryRunInvalid tells if a forced server-side apply dry-run of the
 	// desired Pod gets an Invalid error.
 	wantDryRunInvalid bool
+	// wantContainers are the names of the containers that each Pod must have
+	// after the webhook changes it.
+	wantContainers []string
 }
 
 // desiredWebhookTestPod returns the Pod that the sync hook returns. An empty
@@ -194,6 +198,7 @@ func runRecreateWebhookCase(t *testing.T, c recreateWebhookCase) {
 	if pod.Annotations["test.metacontroller.io/mutated"] != "true" {
 		t.Fatalf("the webhook did not change the Pod: %v", pod.Annotations)
 	}
+	requireContainers(t, pod, c.wantContainers)
 	uid := pod.UID
 	for _, entry := range pod.ManagedFields {
 		t.Logf("managedFields: manager=%q operation=%q fields=%s", entry.Manager, entry.Operation, entry.FieldsV1.String())
@@ -239,9 +244,23 @@ func runRecreateWebhookCase(t *testing.T, c recreateWebhookCase) {
 	if pod.Annotations["test.metacontroller.io/mutated"] != "true" {
 		t.Fatalf("the webhook did not change the new Pod: %v", pod.Annotations)
 	}
+	requireContainers(t, pod, c.wantContainers)
 	uid = pod.UID
 	changePodGeneration(t, f, c.name, 1800)
 	requireSameUID(t, f, c.name, uid)
+}
+
+// requireContainers makes sure that the Pod has exactly the containers with
+// the names in want, in this order.
+func requireContainers(t *testing.T, pod *v1.Pod, want []string) {
+	t.Helper()
+	got := make([]string, 0, len(pod.Spec.Containers))
+	for _, container := range pod.Spec.Containers {
+		got = append(got, container.Name)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expected the containers %v in Pod %s, got %v", want, pod.Name, got)
+	}
 }
 
 // waitForPod waits until the Pod exists and match returns true for it.
@@ -322,6 +341,7 @@ func TestRecreate_whenWebhookAddsSidecarOnCreate_keepsChild(t *testing.T) {
 			{"op":"add","path":"/spec/containers/-","value":{"name":"sidecar","image":"busybox"}}
 		]`,
 		wantDryRunInvalid: false,
+		wantContainers:    []string{"main", "sidecar"},
 	})
 }
 
@@ -341,5 +361,6 @@ func TestRecreate_whenWebhookChangesImmutableFieldOnCreate_keepsChild(t *testing
 			{"op":"replace","path":"/spec/containers/0/command","value":["sleep","7200"]}
 		]`,
 		wantDryRunInvalid: true,
+		wantContainers:    []string{"main"},
 	})
 }

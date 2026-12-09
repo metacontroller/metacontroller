@@ -320,8 +320,10 @@ object, Metacontroller deletes the child (step 4) and creates it again
 (step 5).
 
 Metacontroller does not send the create dry-run for an Invalid error if the
-desired child did not change since Metacontroller created, applied, or kept
-the child. Then the hook did not change an immutable field. The Invalid error
+desired child did not change since Metacontroller created or applied the
+child. Then the hook did not change an immutable field. A desired child that
+the API server rejected, or that the `OnDelete` method did not apply, does not
+count. The Invalid error
 can come from a mutating admission webhook (see below). Metacontroller keeps
 the child. It does not try again until the desired child changes, or until the
 generation of the child changes. Metacontroller keeps the last desired child

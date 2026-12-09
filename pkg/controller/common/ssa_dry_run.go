@@ -71,6 +71,10 @@ const (
 	// For example, the desired child or the generation of the child changes.
 	// See isCacheInvalid.
 	ssaRecreateKeep ssaRecreateDecision = iota
+	// ssaRecreateKeepNotApplied keeps the child, which does not have the
+	// desired child. The cache entry records this, so that a later Invalid
+	// dry run does not keep the child without the create dry run.
+	ssaRecreateKeepNotApplied
 	// ssaRecreateDelete deletes the child. The next sync creates it from the
 	// desired child.
 	ssaRecreateDelete
@@ -133,7 +137,7 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 		return ssaRecreateKeep, fmt.Errorf("child changed or not found during dry run for server-side apply: %w", err)
 	case apierrors.IsBadRequest(err) || apierrors.IsForbidden(err):
 		logging.Logger.Error(err, "Dry run failed due to bad request or forbidden error, this likely means the desired object is invalid or would be rejected by admission controllers, skipping update to avoid potential delete of existing child", "parent", op.parent, "child", op.desired)
-		return ssaRecreateKeep, nil
+		return ssaRecreateKeepNotApplied, nil
 	default:
 		logging.Logger.Error(err, "Dry run failed for server-side apply, retrying on next reconciliation loop to avoid potential delete of existing child if the error is transient", "parent", op.parent, "child", op.desired)
 		return ssaRecreateKeep, fmt.Errorf("dry run failed for server-side apply: %w", err)
@@ -147,13 +151,16 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 }
 
 // desiredUnchangedSinceLastApply returns true if the cache entry of the child
-// has the UID of observed and the hash of the desired child. Metacontroller
-// stores the entry after it creates or applies the child, or after it keeps
-// the child. The cache is in memory. After a restart of Metacontroller, the
-// function returns false until Metacontroller stores a new entry.
+// has the UID of observed and the hash of the desired child, and the child
+// has this desired child. Metacontroller stores such an entry after it creates
+// or applies the child, or after a dry run that does not change the child. An
+// entry after a rejected dry run or for the OnDelete method does not count,
+// because the child does not have the desired child. The cache is in memory.
+// After a restart of Metacontroller, the function returns false until
+// Metacontroller stores a new entry.
 func desiredUnchangedSinceLastApply(cache *LastUpdateCache, key string, observed *unstructured.Unstructured, desiredHash uint64) bool {
 	entry, ok := cache.Load(key)
-	return ok && entry != nil && entry.uid == observed.GetUID() && entry.hash == desiredHash
+	return ok && entry != nil && entry.applied && entry.uid == observed.GetUID() && entry.hash == desiredHash
 }
 
 // ssaCreateDryRun sends desired as a create dry-run request. Desired is the
