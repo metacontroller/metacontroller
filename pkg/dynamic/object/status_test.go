@@ -55,3 +55,29 @@ func TestSetCondition_whenConditionIsMissing_appendsCondition(t *testing.T) {
 		map[string]interface{}{"type": "Updated", "status": "True"},
 	}, status["conditions"])
 }
+
+func TestSetCondition_whenConditionHasOtherFields_keepsThem(t *testing.T) {
+	status := map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{
+				"type":               "Updated",
+				"status":             "True",
+				"reason":             "OnLatestRevision",
+				"message":            "old message",
+				"lastTransitionTime": "2026-01-01T00:00:00Z",
+			},
+		},
+	}
+
+	err := SetCondition(status, &StatusCondition{Type: "Updated", Status: "False", Reason: "RolloutWaiting"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{
+			"type":               "Updated",
+			"status":             "False",
+			"reason":             "RolloutWaiting",
+			"lastTransitionTime": "2026-01-01T00:00:00Z",
+		},
+	}, status["conditions"])
+}

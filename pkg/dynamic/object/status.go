@@ -83,8 +83,15 @@ func SetCondition(status map[string]interface{}, condition *StatusCondition) err
 		for i, item := range conditions {
 			if cobj, ok := item.(map[string]interface{}); ok {
 				if ctype, ok := cobj["type"].(string); ok && ctype == condition.Type {
+					// Change only the fields of StatusCondition. Keep other
+					// fields, for example lastTransitionTime from the hook.
 					// NestedSlice returns a copy. Write the changed copy back.
-					conditions[i] = condition.Object()
+					delete(cobj, "reason")
+					delete(cobj, "message")
+					for key, value := range condition.Object() {
+						cobj[key] = value
+					}
+					conditions[i] = cobj
 					return unstructured.SetNestedSlice(status, conditions, "conditions")
 				}
 			}
