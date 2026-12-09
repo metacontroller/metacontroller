@@ -33,12 +33,17 @@ import (
 	"metacontroller/test/integration/framework"
 )
 
+// statusWriter is the value of .status.writer that the test writes to the
+// parent in the first sync hook call.
+const statusWriter = "other-client"
+
 // TestParentUpdateConflict_whenStatusChangeIsIgnored_createsChildAtRetry tests
 // that a parent update conflict does not stop the child management until the
 // next resync. The first sync hook call changes only the status of the parent.
 // The controller ignores this status change, so it does not get a new event.
 // The parent update of the first sync then fails with a Conflict error. The
 // controller must sync the parent again with backoff and create the child.
+// The hook asks for the child only in a sync that sees the new status.
 // The resync period of the controller is 3600 seconds. Thus the child cannot
 // come from a resync.
 func TestParentUpdateConflict_whenStatusChangeIsIgnored_createsChildAtRetry(t *testing.T) {
@@ -79,11 +84,16 @@ func TestParentUpdateConflict_whenStatusChangeIsIgnored_createsChildAtRetry(t *t
 				return nil, err
 			}
 		}
-		child := framework.UnstructuredCRD(childCRD, childName)
 		resp := v1.DecoratorHookResponse{
 			// A changed label makes the controller update the parent.
-			Labels:      map[string]*string{"synced": ptr.To("true")},
-			Attachments: []*unstructured.Unstructured{child},
+			Labels: map[string]*string{"synced": ptr.To("true")},
+		}
+		// Ask for the child only when the request has the status from the
+		// first hook call. Thus only a new sync with the new parent can
+		// create the child. An event of the child cannot start this sync.
+		writer, _, _ := unstructured.NestedString(req.Object.Object, "status", "writer")
+		if writer == statusWriter {
+			resp.Attachments = []*unstructured.Unstructured{framework.UnstructuredCRD(childCRD, childName)}
 		}
 		return json.Marshal(resp)
 	})
@@ -134,7 +144,7 @@ func writeParentStatus(client *dynamicclientset.ResourceClient, name string) (st
 	if err != nil {
 		return "", err
 	}
-	if err := unstructured.SetNestedField(parent.Object, "other-client", "status", "writer"); err != nil {
+	if err := unstructured.SetNestedField(parent.Object, statusWriter, "status", "writer"); err != nil {
 		return "", err
 	}
 	result, err := client.UpdateStatus(context.TODO(), parent, metav1.UpdateOptions{})
