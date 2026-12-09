@@ -292,10 +292,10 @@ these steps for each child that exists:
 2. It compares the result of the dry-run with the observed child. If they are
    equal, Metacontroller does not change the child.
 3. If they are different, Metacontroller sends a create dry-run request with
-   the desired child of this sync. The API server validates the object and runs the validating
-   admission before it examines if the object exists. Thus the API server
-   returns an AlreadyExists error for a valid desired child, because the old
-   child still exists.
+   the desired child of this sync. The API server first validates the object.
+   Then it runs the validating admission. After that, it examines if the
+   object exists. The old child still exists. Thus a valid desired child gets
+   an AlreadyExists error.
 4. If the create dry-run returns AlreadyExists, Metacontroller deletes the
    child. The delete request has two preconditions: the UID and the
    `resourceVersion` of the observed child.
