@@ -66,6 +66,11 @@ const (
 	decoratorControllerAnnotation = "metacontroller.k8s.io/decorator-controller"
 )
 
+// ErrParentUpdateConflict shows that the parent changed after the sync started,
+// before the controller updated the parent. The caller syncs the parent again
+// with backoff.
+var ErrParentUpdateConflict = errors.New("parent changed before update")
+
 type decoratorController struct {
 	dc *v1alpha1.DecoratorController
 
@@ -378,7 +383,7 @@ func (c *decoratorController) processNextWorkItem(ctx context.Context) bool {
 			c.queue.AddAfter(key, time.Duration(tooManyRequestError.AfterSecond)*time.Second)
 			return true
 		}
-		if errors.Is(err, customize.ErrRelatedInformerNotSynced) || errors.Is(err, common.ErrParentDeleteConflict) {
+		if errors.Is(err, customize.ErrRelatedInformerNotSynced) || errors.Is(err, common.ErrParentDeleteConflict) || errors.Is(err, ErrParentUpdateConflict) {
 			c.queue.AddRateLimited(key)
 			return true
 		}
@@ -581,7 +586,7 @@ func (c *decoratorController) sync(ctx context.Context, key string) error {
 	case errors.As(err, &tooManyRequestError):
 		c.logger.Info("Resync due to too many request for sync hooks", "second", tooManyRequestError.AfterSecond, "parent", parent)
 		return err
-	case errors.Is(err, customize.ErrRelatedInformerNotSynced), errors.Is(err, common.ErrParentDeleteConflict):
+	case errors.Is(err, customize.ErrRelatedInformerNotSynced), errors.Is(err, common.ErrParentDeleteConflict), errors.Is(err, ErrParentUpdateConflict):
 		c.logger.V(4).Info("Transient error, requeueing parent object", "kind", kind, "object", klog.KRef(namespace, name), "err", err)
 		return err
 	case err != nil:
@@ -698,11 +703,13 @@ func (c *decoratorController) syncParentObject(ctx context.Context, parent *unst
 					c.logger.V(4).Info("DecoratorController Failed to sync status, parent object has been deleted", "controller", c.dc, "parent", parent)
 					return nil
 				case apierrors.IsConflict(err):
-					// it is possible that the object was modified after this sync was started, ignore conflict since we will reconcile again
-					c.logger.V(4).Info("DecoratorController ignoring update status due to outdated resourceVersion", "controller", c.dc, "parent", parent)
-					return nil
+					// The parent changed after this sync started. Sync the parent again
+					// with backoff. The informer can filter the event that caused the
+					// conflict, for example a status change. Then the children wait
+					// until the next resync.
+					return fmt.Errorf("%w: can't update status for %v %v/%v: %w", ErrParentUpdateConflict, parent.GetKind(), parent.GetNamespace(), parent.GetName(), err)
 				default:
-					return fmt.Errorf("can't update status: %w", err)
+					return fmt.Errorf("can't update status for %v %v/%v: %w", parent.GetKind(), parent.GetNamespace(), parent.GetName(), err)
 				}
 			}
 			// The Update below needs to use the latest ResourceVersion.
@@ -721,9 +728,10 @@ func (c *decoratorController) syncParentObject(ctx context.Context, parent *unst
 				c.logger.V(4).Info("DecoratorController Failed to sync, parent object has been deleted", "controller", c.dc, "parent", parent)
 				return nil
 			} else if apierrors.IsConflict(err) {
-				// it is possible that the object was modified after this sync was started, ignore conflict since we will reconcile again
-				c.logger.V(4).Info("DecoratorController ignoring update due to outdated resourceVersion", "controller", c.dc, "parent", parent)
-				return nil
+				// The parent changed after this sync started. Sync the parent again
+				// with backoff, because the informer can filter the event that
+				// caused the conflict.
+				return fmt.Errorf("%w: can't update %v %v/%v: %w", ErrParentUpdateConflict, parent.GetKind(), parent.GetNamespace(), parent.GetName(), err)
 			}
 			return fmt.Errorf("can't update %v %v/%v: %w", parent.GetKind(), parent.GetNamespace(), parent.GetName(), err)
 		}
