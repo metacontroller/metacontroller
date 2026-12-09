@@ -67,8 +67,9 @@ type ssaRecreateDecision int
 
 const (
 	// ssaRecreateKeep keeps the child and stores a cache entry. Metacontroller
-	// does not examine the child again until the child or the desired child
-	// changes.
+	// does not examine the child again until the cache entry is not valid.
+	// For example, the desired child or the generation of the child changes.
+	// See isCacheInvalid.
 	ssaRecreateKeep ssaRecreateDecision = iota
 	// ssaRecreateDelete deletes the child. The next sync creates it from the
 	// desired child.
@@ -184,10 +185,12 @@ func ssaCreateDryRun(ctx context.Context, client *dynamicclientset.ResourceClien
 
 // quotaExceededMessage matches the start of the message of the Forbidden
 // error that the ResourceQuota admission plugin returns for a full quota, for
-// example `pods "child" is forbidden: exceeded quota: ...`. A resource name
-// and an object name cannot contain a colon. Thus the denial of an admission
-// webhook or of a ValidatingAdmissionPolicy does not match, also if its own
-// text contains "exceeded quota".
+// example `pods "child" is forbidden: exceeded quota: ...`. The denial of an
+// admission webhook or of a ValidatingAdmissionPolicy has a colon before
+// "forbidden: exceeded quota: ". Thus it does not match, also if its own text
+// contains "exceeded quota". Usually a resource name and an object name do not
+// contain a colon. Some names do, for example RBAC names. Then the expression
+// does not match, and Metacontroller keeps the child. That result is safe.
 var quotaExceededMessage = regexp.MustCompile(`^[^:]*forbidden: exceeded quota: `)
 
 // isQuotaExceeded returns true if err is the Forbidden error that the

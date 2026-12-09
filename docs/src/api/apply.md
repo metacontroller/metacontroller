@@ -346,8 +346,11 @@ If the API server rejects the update dry-run with a BadRequest or Forbidden
 error, Metacontroller does not delete the child. It logs the error. An
 admission webhook can return such an error. Metacontroller does not try again
 until the desired child changes, or until the generation of the child changes.
-A change to only the labels, annotations, or status of the child does not
-cause a new try. A restart of Metacontroller also causes a new try.
+For a child kind with a generation, a change to only the labels, annotations,
+or status of the child does not cause a new try. Some kinds have no
+generation, for example a ConfigMap. For these kinds, each change of the
+child causes a new try. A new UID of the child or a restart of Metacontroller
+also causes a new try.
 
 The new child contains only the fields of the desired child. It does not keep
 the fields that other field managers set on the old child. The update dry-run
