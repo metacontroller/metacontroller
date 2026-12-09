@@ -41,6 +41,16 @@ kubectl patch $cs nginx-backend --type=merge -p '{"spec":{"replicas":2}}'
 echo "Wait for 2 Pods to be Ready..."
 until [[ "$(kubectl get $cs nginx-backend -o 'jsonpath={.status.readyReplicas}')" -eq 2 ]]; do sleep 1; done
 
+echo "Change the Pod template to start a rolling update..."
+kubectl patch $cs nginx-backend --type=merge -p '{"spec":{"template":{"metadata":{"annotations":{"rollout":"v2"}}}}}'
+
+echo "Wait until RollingRecreate replaces each Pod with the new template..."
+until [[ "$(kubectl get po -l app=nginx,component=backend -o 'jsonpath={range .items[*]}{.metadata.annotations.rollout} {end}')" == "v2 v2 " ]]; do sleep 1; done
+
+echo "Wait for 2 Pods to be Ready and for the condition Updated=True..."
+until [[ "$(kubectl get $cs nginx-backend -o 'jsonpath={.status.readyReplicas}')" -eq 2 && \
+  "$(kubectl get $cs nginx-backend -o 'jsonpath={.status.conditions[?(@.type=="Updated")].status}')" == "True" ]]; do sleep 1; done
+
 echo "Append our own finalizer so we can read the final state..."
 kubectl patch $cs nginx-backend --type=json -p '[{"op":"add","path":"/metadata/finalizers/-","value":"'${finalizer}'"}]'
 
