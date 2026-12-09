@@ -83,8 +83,9 @@ func SetCondition(status map[string]interface{}, condition *StatusCondition) err
 		for i, item := range conditions {
 			if cobj, ok := item.(map[string]interface{}); ok {
 				if ctype, ok := cobj["type"].(string); ok && ctype == condition.Type {
+					// NestedSlice returns a copy. Write the changed copy back.
 					conditions[i] = condition.Object()
-					return nil
+					return unstructured.SetNestedSlice(status, conditions, "conditions")
 				}
 			}
 		}

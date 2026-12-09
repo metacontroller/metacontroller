@@ -29,6 +29,7 @@ import (
 	commonv1 "metacontroller/pkg/controller/common/api/v1"
 	commonv2 "metacontroller/pkg/controller/common/api/v2"
 	v1 "metacontroller/pkg/controller/composite/api/v1"
+	dynamicobject "metacontroller/pkg/dynamic/object"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -292,5 +293,33 @@ func TestSyncRollingUpdate_whenLastChildIsUpdated_setsUpdatedTrue(t *testing.T) 
 	status, reason := updatedCondition(t, revisions[0].syncResult.Status)
 	if status != "True" || reason != "OnLatestRevision" {
 		t.Errorf("expected Updated=True with reason OnLatestRevision, got Updated=%v with reason %v", status, reason)
+	}
+}
+
+// A sync hook can copy the parent status into its response. Then the status
+// already has the condition Updated=True from an earlier sync.
+func TestSyncRollingUpdate_whenStatusHasUpdatedTrueAndLastChildIsTerminating_setsUpdatedFalseAndKeepsOtherConditions(t *testing.T) {
+	pc, revisions, observed := newLastChildRollout(t, func(child *unstructured.Unstructured) {
+		now := metav1.Now()
+		child.SetDeletionTimestamp(&now)
+	})
+	revisions[0].syncResult.Status = map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{"type": updatedConditionType, "status": "True"},
+			map[string]interface{}{"type": "Other", "status": "True"},
+		},
+	}
+
+	if err := pc.syncRollingUpdate(revisions, observed); err != nil {
+		t.Fatal(err)
+	}
+
+	status, reason := updatedCondition(t, revisions[0].syncResult.Status)
+	if status != "False" || reason != "RolloutWaiting" {
+		t.Errorf("expected Updated=False with reason RolloutWaiting, got Updated=%v with reason %v", status, reason)
+	}
+	other, err := dynamicobject.GetStatusCondition(map[string]interface{}{"status": revisions[0].syncResult.Status}, "Other")
+	if err != nil || other == nil || other.Status != "True" {
+		t.Errorf("expected condition Other=True, got %+v (error: %v)", other, err)
 	}
 }
