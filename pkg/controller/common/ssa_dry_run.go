@@ -19,8 +19,9 @@ package common
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"strings"
+	"regexp"
 
 	dynamicclientset "metacontroller/pkg/dynamic/clientset"
 	"metacontroller/pkg/logging"
@@ -155,12 +156,24 @@ func ssaCreateDryRun(ctx context.Context, client *dynamicclientset.ResourceClien
 	}
 }
 
+// quotaExceededMessage matches the start of the message of the Forbidden
+// error that the ResourceQuota admission plugin returns for a full quota, for
+// example `pods "child" is forbidden: exceeded quota: ...`. A resource name
+// and an object name cannot contain a colon. Thus the denial of an admission
+// webhook or of a ValidatingAdmissionPolicy does not match, also if its own
+// text contains "exceeded quota".
+var quotaExceededMessage = regexp.MustCompile(`^[^:]*forbidden: exceeded quota: `)
+
 // isQuotaExceeded returns true if err is the Forbidden error that the
 // ResourceQuota admission plugin returns for a full quota. The API server
 // does not give a reason for this case, so the function examines the
 // message.
 func isQuotaExceeded(err error) bool {
-	return apierrors.IsForbidden(err) && strings.Contains(err.Error(), "exceeded quota")
+	var status apierrors.APIStatus
+	if !apierrors.IsForbidden(err) || !errors.As(err, &status) {
+		return false
+	}
+	return quotaExceededMessage.MatchString(status.Status().Message)
 }
 
 // deleteForSSARecreate deletes the child for a server-side apply recreate. The

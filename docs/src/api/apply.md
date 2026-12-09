@@ -324,21 +324,35 @@ error, Metacontroller does not delete the child. It logs the error and tries
 the sync again after a delay. The old child stays until the hook returns a
 valid child. Other errors from the create dry-run also keep the child.
 The old child exists during the create dry-run, so the create dry-run can
-exceed a full `ResourceQuota`. The delete gives the quota back. Thus for a
-Forbidden error about an exceeded quota, Metacontroller deletes the child.
+exceed a full `ResourceQuota`. Usually the delete gives the quota back. Thus
+for a Forbidden error from the `ResourceQuota` admission plugin about an
+exceeded quota, Metacontroller deletes the child. Metacontroller does not
+calculate the quota. If the desired child uses a different quota than the old
+child, the delete does not give quota back. An example is a Pod that moves to
+a different priority class. Then the create after the delete fails, and the
+child stays deleted until the quota has space.
 
 If the API server rejects the update dry-run with a BadRequest or Forbidden
 error, Metacontroller does not delete the child. It logs the error. An
 admission webhook can return such an error. Metacontroller does not try again
-until the desired child or the child changes.
+until the desired child changes, or until the generation of the child changes.
+A change to only the labels, annotations, or status of the child does not
+cause a new try. A restart of Metacontroller also causes a new try.
 
 The new child contains only the fields of the desired child. It does not keep
 the fields that other field managers set on the old child. The update dry-run
-in step 1 merges these fields into the result, so the update dry-run can pass
-when the desired child alone is not valid. The create dry-run in step 3 sends
+in step 1 merges these fields into the result. Thus the update dry-run can
+pass when the desired child alone is not valid. The create dry-run in step 3 sends
 only the desired child. Thus it finds a missing required field before the
 delete. Make sure that your hook returns a complete, valid child for these
 update methods.
+
+Be careful with a mutating admission webhook that adds fields to a child only
+on create, for example a sidecar injector. The hook response does not contain
+these fields. Thus the update dry-run can remove them, and Metacontroller can
+delete and create the child on each sync. Issue
+[#1376](https://github.com/metacontroller/metacontroller/issues/1376) tracks
+this risk.
 
 ### Example of Server-Side Apply
 

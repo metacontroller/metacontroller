@@ -19,6 +19,7 @@ package common
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	dynamicclientset "metacontroller/pkg/dynamic/clientset"
@@ -600,5 +601,31 @@ func TestServerSideApply_whenRecreateAndDeleteIsNotFound_returnsError(t *testing
 
 	if !apierrors.IsNotFound(errors.Unwrap(err)) {
 		t.Errorf("expected a wrapped NotFound error, got %v", err)
+	}
+}
+
+// An admission webhook can use the words "exceeded quota" in its own denial.
+// This is not a ResourceQuota error, so Apply must keep the child.
+func TestServerSideApply_whenRecreateAndWebhookDenialMentionsQuota_returnsErrorAndKeepsChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-webhook-quota", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-recreate-webhook-quota", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	f.createErr = &apierrors.StatusError{ErrStatus: metav1.Status{
+		Status:  metav1.StatusFailure,
+		Code:    http.StatusForbidden,
+		Reason:  metav1.StatusReasonForbidden,
+		Message: `admission webhook "policy.example.com" denied the request: pods "child" is forbidden: exceeded quota: team-quota`,
+	}}
+	cleanupCacheEntry(t, f.client, desired)
+
+	err := applyRecreate(t, f, parent, observed, desired)
+
+	if !apierrors.IsForbidden(errors.Unwrap(err)) {
+		t.Errorf("expected a wrapped Forbidden error, got %v", err)
+	}
+	if f.deleted {
+		t.Error("expected no delete when a webhook denial mentions a quota")
 	}
 }
