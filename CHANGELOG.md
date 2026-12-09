@@ -1,3 +1,10 @@
+## [4.22.2](https://github.com/metacontroller/metacontroller/compare/v4.22.1...v4.22.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* **deps:** update Go to 1.27.5 ([#1380](https://github.com/metacontroller/metacontroller/issues/1380)) ([5ca68b8](https://github.com/metacontroller/metacontroller/commit/5ca68b8be9502026484f093ff7648cd9f222dc30)) — @grzesuav
+
 ## [4.22.1](https://github.com/metacontroller/metacontroller/compare/v4.22.0...v4.22.1) (2026-12-08)
 
 
