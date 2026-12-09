@@ -16,7 +16,8 @@ ENVTEST_BIN_DIR := $(PWD)/test/integration/hack/bin
 PKGS = $(shell go list ./... | grep -v '/test/integration/\|/examples/')
 COVER_PKGS = $(shell echo ${PKGS} | tr " " ",")
 
-all: install
+.PHONY: all
+all: lint unit-test
 
 .PHONY: build
 build: generated_files
