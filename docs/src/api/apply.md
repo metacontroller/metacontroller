@@ -319,6 +319,16 @@ sends the create dry-run of step 3. If the desired child is valid as a new
 object, Metacontroller deletes the child (step 4) and creates it again
 (step 5).
 
+Metacontroller does not send the create dry-run for an Invalid error if the
+desired child did not change since Metacontroller created, applied, or kept
+the child. Then the hook did not change an immutable field. The Invalid error
+can come from a mutating admission webhook (see below). Metacontroller keeps
+the child. It does not try again until the desired child changes, or until the
+generation of the child changes. Metacontroller keeps the last desired child
+in memory only. After a restart, Metacontroller does not know the last
+desired child. Then an Invalid error causes the create dry-run of step 3, and
+Metacontroller can recreate the child one time.
+
 If the create dry-run in step 3 returns an Invalid, BadRequest, or Forbidden
 error, Metacontroller does not delete the child. It logs the error and tries
 the sync again after a delay. The old child stays until the hook returns a
@@ -347,10 +357,23 @@ only the desired child. Thus it finds a missing required field before the
 delete. Make sure that your hook returns a complete, valid child for these
 update methods.
 
-Be careful with a mutating admission webhook that adds fields to a child only
-on create, for example a sidecar injector. The hook response does not contain
-these fields. Thus the update dry-run can remove them, and Metacontroller can
-delete and create the child on each sync. Issue
+Be careful with a mutating admission webhook that changes a child only on
+create, for example a sidecar injector. The API server records the managed
+fields before the webhook runs. Thus a field that the webhook adds has no
+field manager, and the update dry-run keeps it. But if the webhook changes the
+value of a field that the desired child also sets, the field manager of
+Metacontroller owns this field. Then the update dry-run sets the field back to
+the desired value:
+
+- If the field is mutable, the result is different from the observed child.
+  Metacontroller deletes the child, and the webhook changes the new child
+  again. This can occur again each time the generation of the child changes.
+- If the field is immutable, the API server returns Invalid. Metacontroller
+  keeps the child if the desired child did not change since the last apply.
+  After a restart, Metacontroller can recreate the child one time.
+
+Do not set a field in the desired child if a webhook changes this field on
+create. Issue
 [#1376](https://github.com/metacontroller/metacontroller/issues/1376) tracks
 this risk.
 

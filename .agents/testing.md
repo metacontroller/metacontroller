@@ -83,13 +83,14 @@ garbage collector does not delete objects. A deleted namespace stays in the
 
 Suites, one directory each:
 `composite`, `decorator`, `composite_with_auth`, `decorator_with_auth`,
-`composite_with_target_label_selector`, `decorator_with_target_label_selector`.
+`composite_with_target_label_selector`, `decorator_with_target_label_selector`,
+`composite_server_side_apply` (the `server-side-apply` apply strategy).
 
 Framework files in `test/integration/framework/`:
 
 | File | Role |
 |------|------|
-| `main.go` | `TestMain`, `TestMainWithTargetLabelSelector`, `ApiserverConfig`; starts envtest and the metacontroller server |
+| `main.go` | `TestMain`, `TestMainWithTargetLabelSelector`, `TestMainWithServerSideApply`, `ApiserverConfig`; starts envtest and the metacontroller server |
 | `fixture.go` | `Fixture`, `NewFixture`, `TearDown`, `Wait`, `CreateNamespace` |
 | `crd.go` | `CreateCRD`, `CreateCRDWithSchema` (a CRD with an OpenAPI schema), `UnstructuredCRD` |
 | `metacontroller.go` | `CreateCompositeController`, `CreateDecoratorController`, `CRDResourceRule` |
@@ -129,7 +130,7 @@ Rules:
 - Make a new suite directory only if the test needs a different server
   configuration. Add a `TestMain(m *testing.M)` function in its test file that
   calls `framework.TestMain(m.Run)`, or a new variant from `framework/main.go`.
-- All six suites import `framework/`. After a framework change, run the full
+- All suites import `framework/`. After a framework change, run the full
   `make integration-test`.
 - The suites install the CRDs from `manifests/production/`. After a type change,
   run `make generate_crds` before the tests.

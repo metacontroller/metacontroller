@@ -465,7 +465,8 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			// API server accepts the desired child as a new object. A delete
 			// and recreate can disturb some resources, for example Jobs and
 			// Pods.
-			decision, err := h.recreateDecision(ctx, op)
+			unchanged := desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKeyName, op.observed, desiredHash)
+			decision, err := h.recreateDecision(ctx, op, unchanged)
 			if err != nil {
 				return err
 			}

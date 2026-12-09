@@ -512,6 +512,77 @@ func TestServerSideApply_whenRecreateAndDryRunIsInvalidAndCreateDryRunAlreadyExi
 	}
 }
 
+// A mutating admission webhook changed an immutable field of the child on
+// CREATE. The field manager of Metacontroller owns this field. Thus each
+// update dry run returns Invalid, also when the desired child does not change.
+// A recreate cannot help, because the webhook changes the new child again
+// (issue 1376). The cache entry shows that the desired child did not change
+// since the last apply. Apply must keep the child and update the cache entry.
+func TestServerSideApply_whenRecreateAndDryRunIsInvalidAndDesiredChildIsUnchanged_keepsChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-invalid-unchanged", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	if err := applyRecreate(t, f, parent, observed, desired.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	changed := observed.DeepCopy()
+	changed.SetGeneration(2)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, newInvalid(desired.GetName(), "field is immutable")
+	}
+	f.createErr = newAlreadyExists(desired.GetName())
+
+	err := applyRecreate(t, f, parent, changed, desired.DeepCopy())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.deleted {
+		t.Error("expected no delete when the desired child did not change")
+	}
+	if f.createCount != 0 {
+		t.Errorf("expected no create dry-run request, got %d", f.createCount)
+	}
+	entry := lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired))
+	if entry == nil || entry.resourcegeneration != 2 {
+		t.Errorf("expected a cache entry with generation 2, got %+v", entry)
+	}
+}
+
+// The hook changes an immutable field of the child. The cache entry has the
+// old desired child. Apply must delete the child, so that the next sync
+// creates it with the change.
+func TestServerSideApply_whenRecreateAndDryRunIsInvalidAndDesiredChildChanged_deletesChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	old := newDesiredChild("child-recreate-invalid-changed", "old")
+	observed := newObservedChild(parent, old, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+	cleanupCacheEntry(t, f.client, old)
+	if err := applyRecreate(t, f, parent, observed, old.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, newInvalid(old.GetName(), "field is immutable")
+	}
+	f.createErr = newAlreadyExists(old.GetName())
+
+	err := applyRecreate(t, f, parent, observed, newDesiredChild("child-recreate-invalid-changed", "new"))
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.createCount != 1 {
+		t.Errorf("expected 1 create dry-run request before the delete, got %d", f.createCount)
+	}
+	if !f.deleted {
+		t.Error("expected a delete of the child for the recreate")
+	}
+}
+
 // The update dry run returns Invalid because the desired child is not valid,
 // for example a value is not in an enum. The create dry run also returns
 // Invalid. Apply must keep the working child and return an error.

@@ -88,10 +88,20 @@ const (
 // can mean that the update changes an immutable field, or that the desired
 // child is not valid.
 //
+// An Invalid error from the update does not always mean that the hook changed
+// an immutable field. A mutating admission webhook can change a field of the
+// child on CREATE, and the field manager of Metacontroller can own this field.
+// The API server sets the managed fields before the admission webhooks run.
+// Then a forced update dry run sets the field back. If the field is immutable,
+// the API server returns Invalid. A recreate does not help, because the webhook
+// changes the new child again. If desiredUnchanged is true, the desired child
+// did not change since the last apply. Then the function keeps the child. See
+// issue 1376.
+//
 // If the function returns an error, Metacontroller must keep the child and
 // must not store a cache entry. The work queue then tries the sync again
 // after a delay.
-func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperation) (ssaRecreateDecision, error) {
+func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperation, desiredUnchanged bool) (ssaRecreateDecision, error) {
 	equal, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
 	switch {
 	case err == nil && equal:
@@ -99,6 +109,12 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 		return ssaRecreateKeep, nil
 	case err == nil:
 		// The update changes the child. Examine the create below.
+	case apierrors.IsInvalid(err) && desiredUnchanged:
+		// An immutable field cannot change after the create. The desired
+		// child did not change since the last apply. Thus the hook did not
+		// request this change.
+		logging.Logger.Info("Dry run rejected the update for server-side apply, but the desired child did not change since the last apply, keeping the child", "parent", op.parent, "child", op.desired, "reason", err.Error())
+		return ssaRecreateKeep, nil
 	case apierrors.IsInvalid(err):
 		// The API server rejects an update that changes an immutable field,
 		// for example the spec of a Pod. A new child can have this change. The
@@ -125,6 +141,16 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 		return ssaRecreateKeep, err
 	}
 	return ssaRecreateDelete, nil
+}
+
+// desiredUnchangedSinceLastApply returns true if the cache entry of the child
+// has the UID of observed and the hash of the desired child. Metacontroller
+// stores the entry after it creates or applies the child, or after it keeps
+// the child. The cache is in memory. After a restart of Metacontroller, the
+// function returns false until Metacontroller stores a new entry.
+func desiredUnchangedSinceLastApply(cache *LastUpdateCache, key string, observed *unstructured.Unstructured, desiredHash uint64) bool {
+	entry, ok := cache.Load(key)
+	return ok && entry != nil && entry.uid == observed.GetUID() && entry.hash == desiredHash
 }
 
 // ssaCreateDryRun sends desired as a create dry-run request. Desired is the

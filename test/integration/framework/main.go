@@ -100,6 +100,18 @@ func TestMainWithTargetLabelSelector(tests func() int) {
 	}
 }
 
+// TestMainWithServerSideApply starts an envtest control plane and
+// metacontroller with the server-side-apply strategy before running tests.
+func TestMainWithServerSideApply(tests func() int) {
+	configuration := defaultConfiguration()
+	configuration.ApplyStrategy = "server-side-apply"
+	configuration.SsaFieldManager = "metacontroller"
+	if err := testMain(tests, *configuration); err != nil {
+		fmt.Println(err)
+		os.Exit(1)
+	}
+}
+
 // ApiserverConfig returns a rest.Config to connect to the test instance.
 func ApiserverConfig() *rest.Config {
 	return rest.CopyConfig(restConfig)
