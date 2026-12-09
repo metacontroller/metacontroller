@@ -18,6 +18,7 @@ package object
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,6 +70,33 @@ func TestSetCondition_whenConditionHasOtherFields_keepsThem(t *testing.T) {
 		},
 	}
 
+	err := SetCondition(status, &StatusCondition{Type: "Updated", Status: "True", Reason: "RolloutWaiting"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{
+			"type":               "Updated",
+			"status":             "True",
+			"reason":             "RolloutWaiting",
+			"lastTransitionTime": "2026-01-01T00:00:00Z",
+		},
+	}, status["conditions"])
+}
+
+func TestSetCondition_whenStatusChanges_setsLastTransitionTime(t *testing.T) {
+	now = func() time.Time { return time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC) }
+	t.Cleanup(func() { now = time.Now })
+	status := map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{
+				"type":               "Updated",
+				"status":             "True",
+				"reason":             "OnLatestRevision",
+				"lastTransitionTime": "2026-01-01T00:00:00Z",
+			},
+		},
+	}
+
 	err := SetCondition(status, &StatusCondition{Type: "Updated", Status: "False", Reason: "RolloutWaiting"})
 
 	require.NoError(t, err)
@@ -77,7 +105,7 @@ func TestSetCondition_whenConditionHasOtherFields_keepsThem(t *testing.T) {
 			"type":               "Updated",
 			"status":             "False",
 			"reason":             "RolloutWaiting",
-			"lastTransitionTime": "2026-01-01T00:00:00Z",
+			"lastTransitionTime": "2026-02-03T04:05:06Z",
 		},
 	}, status["conditions"])
 }

@@ -370,6 +370,19 @@ func TestSyncRollingUpdate_whenLatestRevisionClaimsAllChildren_setsUpdatedFromLa
 			wantInMessage: "hasn't observed latest spec",
 		},
 		{
+			// observedGeneration 0 is present. The controller of the child
+			// did not observe a spec yet.
+			name:     "RollingInPlace child has observed generation 0",
+			strategy: inPlace,
+			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {
+				setChildObservedGeneration(t, child, 1, 0)
+				return child
+			},
+			wantStatus:    "False",
+			wantReason:    "RolloutWaiting",
+			wantInMessage: "hasn't observed latest spec",
+		},
+		{
 			name:     "RollingInPlace child has observed latest generation",
 			strategy: inPlace,
 			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {

@@ -17,8 +17,13 @@ limitations under the License.
 package object
 
 import (
+	"time"
+
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+// now returns the current time. Tests replace it.
+var now = time.Now
 
 type StatusCondition struct {
 	Type    string `json:"type"`
@@ -85,7 +90,12 @@ func SetCondition(status map[string]interface{}, condition *StatusCondition) err
 				if ctype, ok := cobj["type"].(string); ok && ctype == condition.Type {
 					// Change only the fields of StatusCondition. Keep other
 					// fields, for example lastTransitionTime from the hook.
+					// If the status changes and the condition has
+					// lastTransitionTime, set it to the current time.
 					// NestedSlice returns a copy. Write the changed copy back.
+					if _, ok := cobj["lastTransitionTime"]; ok && cobj["status"] != condition.Status {
+						cobj["lastTransitionTime"] = now().UTC().Format(time.RFC3339)
+					}
 					delete(cobj, "reason")
 					delete(cobj, "message")
 					for key, value := range condition.Object() {

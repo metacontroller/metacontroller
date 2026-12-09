@@ -329,11 +329,13 @@ func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *p
 			// before checking status, to make sure status reflects the latest spec.
 			if strategy.Method == v1alpha1.ChildUpdateRollingInPlace {
 				// Ideally every controller would support ObservedGeneration, but not
-				// all do, so we have to ignore it if it's not present.
-				if observedGeneration, _, err := dynamicobject.GetObservedGeneration(child.UnstructuredContent()); observedGeneration > 0 {
-					if err != nil {
-						return err
-					}
+				// all do, so we have to ignore it if it's not present. A value of 0
+				// is present: the controller of the child did not observe a spec yet.
+				observedGeneration, found, err := dynamicobject.GetObservedGeneration(child.UnstructuredContent())
+				if err != nil {
+					return err
+				}
+				if found {
 					// Ideally we would remember the Generation from our own last Update,
 					// but we don't have a good place to persist that.
 					// Instead, we compare with the latest Generation, which should be

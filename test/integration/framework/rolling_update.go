@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -305,7 +306,7 @@ func (f *Fixture) RunCompositeRollingUpdateWaitsForLastChild(namespace, kindPref
 	}
 
 	t.Logf("Waiting for the child with value v1 and Updated=True...")
-	f.waitForLastChildRollout(parentClient, childClient, namespace, childName, "v1", "True", "OnLatestRevision")
+	f.waitForLastChildRollout(parentClient, childClient, namespace, childName, "v1", "True", "OnLatestRevision", "")
 	f.setObservedGeneration(childClient, childName)
 
 	t.Logf("Changing the parent spec to start a rolling update...")
@@ -327,11 +328,11 @@ func (f *Fixture) RunCompositeRollingUpdateWaitsForLastChild(namespace, kindPref
 	}
 
 	t.Logf("Waiting for the child with value v2 and Updated=False...")
-	f.waitForLastChildRollout(parentClient, childClient, namespace, childName, "v2", "False", "RolloutWaiting")
+	f.waitForLastChildRollout(parentClient, childClient, namespace, childName, "v2", "False", "RolloutWaiting", "hasn't observed latest spec")
 
 	t.Logf("Setting the observed generation of the child...")
 	f.setObservedGeneration(childClient, childName)
-	f.waitForLastChildRollout(parentClient, childClient, namespace, childName, "v2", "True", "OnLatestRevision")
+	f.waitForLastChildRollout(parentClient, childClient, namespace, childName, "v2", "True", "OnLatestRevision", "")
 }
 
 // setObservedGeneration sets status.observedGeneration of the child to
@@ -357,8 +358,9 @@ func (f *Fixture) setObservedGeneration(childClient *dynamicclientset.ResourceCl
 
 // waitForLastChildRollout waits until the child has spec.value equal to
 // wantValue, and the parent has the condition Updated with wantStatus and
-// wantReason.
-func (f *Fixture) waitForLastChildRollout(parentClient, childClient *dynamicclientset.ResourceClient, parentName, childName, wantValue, wantStatus, wantReason string) {
+// wantReason. The message of the condition must contain wantMessage. An empty
+// wantMessage matches all messages.
+func (f *Fixture) waitForLastChildRollout(parentClient, childClient *dynamicclientset.ResourceClient, parentName, childName, wantValue, wantStatus, wantReason, wantMessage string) {
 	t := f.t
 	t.Helper()
 	var last string
@@ -383,7 +385,12 @@ func (f *Fixture) waitForLastChildRollout(parentClient, childClient *dynamicclie
 		last = fmt.Sprintf("parent conditions: %v", conditions)
 		for _, c := range conditions {
 			condition, ok := c.(map[string]interface{})
-			if ok && condition["type"] == "Updated" && condition["status"] == wantStatus && condition["reason"] == wantReason {
+			if !ok || condition["type"] != "Updated" || condition["status"] != wantStatus || condition["reason"] != wantReason {
+				continue
+			}
+			// Other causes also give RolloutWaiting, for example an old
+			// child in the cache of the informer. Check the cause.
+			if message, _ := condition["message"].(string); strings.Contains(message, wantMessage) {
 				return true, nil
 			}
 		}
