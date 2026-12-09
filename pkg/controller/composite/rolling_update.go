@@ -255,7 +255,9 @@ func (pc *parentController) childIsUpToDate(ctx context.Context, parent, observe
 			return false, err
 		}
 	}
-	return common.ChildIsUpToDate(ctx, client, pc.ssaOptions, parent, observed, desired, dryRun)
+	apiGroup, _ := common.ParseAPIVersion(desired.GetAPIVersion())
+	method := pc.updateStrategy.GetMethod(apiGroup, desired.GetKind())
+	return common.ChildIsUpToDate(ctx, client, pc.ssaOptions, method, parent, observed, desired, dryRun)
 }
 
 func (pc *parentController) syncRevisionClaims(parentRevisions []*parentRevision) childClaimMap {

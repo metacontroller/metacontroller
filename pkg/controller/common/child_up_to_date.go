@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"metacontroller/pkg/apis/metacontroller/v1alpha1"
 	dynamicclientset "metacontroller/pkg/dynamic/clientset"
 
 	"github.com/cespare/xxhash/v2"
@@ -52,16 +53,9 @@ func ssaApplyData(desired *unstructured.Unstructured) (*unstructured.Unstructure
 	return sanitized, data, xxhash.Sum64(data), nil
 }
 
-// isAppliedCacheEntry returns true if the cache has an entry for the key, and
-// Metacontroller applied the desired object for that entry.
-func isAppliedCacheEntry(cache *LastUpdateCache, cacheKeyName string) bool {
-	lastUpdated, ok := cache.Load(cacheKeyName)
-	return ok && lastUpdated.applied
-}
-
 // ChildIsUpToDate returns true if the observed child already matches the
 // desired child. A rolling update uses it to find the children that are
-// updated.
+// updated. method is the update method of the child kind.
 //
 // With dynamic apply, the function does a 3-way merge of desired into
 // observed and compares the result with observed. It does not use client,
@@ -69,12 +63,14 @@ func isAppliedCacheEntry(cache *LastUpdateCache, cacheKeyName string) bool {
 //
 // With server-side apply, the child has no last-applied annotation, so a
 // 3-way merge always finds a diff. The function first looks in
-// lastUpdatedCache. A valid entry means that Metacontroller applied the same
-// desired object and the child did not change after that. The function
-// ignores entries for children that Metacontroller did not update. If there is no
-// valid entry and dryRun is true, the function sends a server-side apply
-// dry-run request and compares the result with observed. If dryRun is false,
-// the function returns false and sends no request.
+// lastUpdatedCache. It uses an entry only if the entry has liveMatch, has the
+// same method, and matches the observed child and the desired child. Such an
+// entry shows that the live child matched the same desired child, and the
+// child did not change after that. The applied field of an entry is not
+// sufficient: it can stay true after another client changed the child.
+// If no entry is sufficient and dryRun is true, the function sends a
+// server-side apply dry-run request and compares the result with observed.
+// If dryRun is false, the function returns false and sends no request.
 //
 // The function does not store a cache entry after a dry-run. The comparison
 // ignores managedFields and the last-applied annotation of dynamic apply. An
@@ -84,6 +80,7 @@ func ChildIsUpToDate(
 	ctx context.Context,
 	client *dynamicclientset.ResourceClient,
 	applyOptions *ApplyOptions,
+	method v1alpha1.ChildUpdateMethod,
 	parent, observed, desired *unstructured.Unstructured,
 	dryRun bool,
 ) (bool, error) {
@@ -103,8 +100,8 @@ func ChildIsUpToDate(
 	if err != nil {
 		return false, err
 	}
-	cacheKeyName := lastUpdateCacheKey(client, sanitized)
-	if isAppliedCacheEntry(lastUpdatedCache, cacheKeyName) && !isCacheInvalid(lastUpdatedCache, cacheKeyName, observed, desiredHash) {
+	entry, ok := lastUpdatedCache.Load(lastUpdateCacheKey(client, sanitized))
+	if ok && entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash) {
 		return true, nil
 	}
 	if !dryRun {

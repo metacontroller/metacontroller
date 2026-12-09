@@ -18,6 +18,7 @@ package common
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
@@ -64,7 +65,7 @@ func TestChildIsUpToDate_whenSSAAppliedSameDesiredChild_returnsTrueWithoutDryRun
 	}
 	patchesAfterApply := f.patchCount
 
-	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingInPlace, parent, observed, desired, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +94,7 @@ func TestChildIsUpToDate_whenSSACacheMissAndNoDryRun_returnsFalseWithoutRequest(
 	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
 	cleanupCacheEntry(t, f.client, desired)
 
-	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, false)
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingInPlace, parent, observed, desired, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +115,7 @@ func TestChildIsUpToDate_whenSSACacheMissAndDryRunIsEqual_returnsTrueWithoutCach
 	cleanupCacheEntry(t, f.client, desired)
 
 	for i := 0; i < 2; i++ {
-		upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+		upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingInPlace, parent, observed, desired, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +143,7 @@ func TestServerSideApply_whenChildIsUpToDateByDryRun_sendsLivePatch(t *testing.T
 	observed.SetAnnotations(map[string]string{dynamicapply.LastAppliedAnnotation: "{}"})
 	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
 	cleanupCacheEntry(t, f.client, desired)
-	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingInPlace, parent, observed, desired, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,7 @@ func TestChildIsUpToDate_whenSSADryRunChangesChild_returnsFalse(t *testing.T) {
 	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
 	cleanupCacheEntry(t, f.client, desired)
 
-	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingInPlace, parent, observed, desired, true)
 
 	if err != nil {
 		t.Fatal(err)
@@ -199,7 +200,7 @@ func TestChildIsUpToDate_whenSSADryRunConflicts_returnsError(t *testing.T) {
 	}
 	cleanupCacheEntry(t, f.client, desired)
 
-	_, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+	_, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingInPlace, parent, observed, desired, true)
 
 	if !apierrors.IsConflict(err) {
 		t.Errorf("expected a Conflict error, got %v", err)
@@ -216,7 +217,7 @@ func TestChildIsUpToDate_whenDynamicApply_usesThreeWayMerge(t *testing.T) {
 	}
 	options := &ApplyOptions{Strategy: ApplyStrategyDynamicApply}
 
-	upToDate, err := ChildIsUpToDate(context.Background(), f.client, options, parent, created, desired, true)
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, options, v1alpha1.ChildUpdateRollingInPlace, parent, created, desired, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +225,7 @@ func TestChildIsUpToDate_whenDynamicApply_usesThreeWayMerge(t *testing.T) {
 		t.Error("expected the child to be up to date")
 	}
 
-	upToDate, err = ChildIsUpToDate(context.Background(), f.client, options, parent, created, newDesiredChild("child-dynamic", "new"), true)
+	upToDate, err = ChildIsUpToDate(context.Background(), f.client, options, v1alpha1.ChildUpdateRollingInPlace, parent, created, newDesiredChild("child-dynamic", "new"), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -236,13 +237,13 @@ func TestChildIsUpToDate_whenDynamicApply_usesThreeWayMerge(t *testing.T) {
 	}
 }
 
-// An OnDelete sync stores a cache entry without an update. The rollout must
+// An OnDelete sync stores a cache entry without an apply. The rollout must
 // not use that entry as a proof that the child is updated.
-func TestChildIsUpToDate_whenSSACacheEntryIsSkipped_sendsDryRun(t *testing.T) {
+func TestChildIsUpToDate_whenSSACacheEntryIsFromOnDeleteSync_sendsDryRun(t *testing.T) {
 	f := newSSATestFixture(t)
 	parent := newTestParent()
-	desired := newDesiredChild("child-skipped", "new")
-	observed := newObservedChild(parent, newDesiredChild("child-skipped", "old"), 1)
+	desired := newDesiredChild("child-on-delete-entry", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-on-delete-entry", "old"), 1)
 	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
 	cleanupCacheEntry(t, f.client, desired)
 	applier, err := NewApplier(f.client, ssaTestOptions)
@@ -259,7 +260,7 @@ func TestChildIsUpToDate_whenSSACacheEntryIsSkipped_sendsDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingInPlace, parent, observed, desired, true)
 
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +273,7 @@ func TestChildIsUpToDate_whenSSACacheEntryIsSkipped_sendsDryRun(t *testing.T) {
 	}
 }
 
-// An OnDelete sync stores a skipped cache entry. Then the update method
+// An OnDelete sync stores a cache entry without an apply. Then the update method
 // changes to a rolling method. The desired child and the observed child do
 // not change. Apply must not use the OnDelete entry and must update the child.
 func TestServerSideApply_whenMethodChangesFromOnDeleteToRollingInPlace_sendsLivePatch(t *testing.T) {
@@ -312,4 +313,150 @@ func TestServerSideApply_whenMethodChangesFromOnDeleteToRollingInPlace_sendsLive
 	if livePatches := f.patchCount - f.dryRunCount; livePatches != 1 {
 		t.Errorf("expected 1 live request, got %d", livePatches)
 	}
+}
+
+// Metacontroller applied the desired child (generation 1). Then another
+// client changed the child (generation 2), and the API server rejected the
+// update dry-run with Forbidden. The new cache entry keeps applied for the
+// recreate rule of issue 1376. But the live child can be different from the
+// desired child, so ChildIsUpToDate must send a dry-run.
+func TestChildIsUpToDate_whenSSAEntryAfterForbiddenDryRun_sendsDryRun(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-forbidden-after-apply", "value")
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 1), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strategy := childUpdateRollingRecreateStrategy{}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: strategy,
+		parent:         parent,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed := newObservedChild(parent, newDesiredChild("child-forbidden-after-apply", "changed"), 2)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), errors.New("denied"))
+	}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: strategy,
+		parent:         parent,
+		observed:       changed,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !desiredUnchangedSinceLastApply(lastUpdatedCache, lastUpdateCacheKey(f.client, desired), changed, mustSSAHash(t, parent, desired)) {
+		t.Fatal("expected the entry to keep applied for the rule of issue 1376")
+	}
+	dryRunsBefore := f.dryRunCount
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 3), nil }
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingRecreate, parent, changed, desired, true)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upToDate {
+		t.Error("expected the changed child to be not up to date")
+	}
+	if got := f.dryRunCount - dryRunsBefore; got != 1 {
+		t.Errorf("expected 1 dry-run request, got %d", got)
+	}
+}
+
+// Metacontroller created the child with the OnDelete method (generation 1).
+// Then another client changed the child (generation 2). The OnDelete sync
+// does not apply. ChildIsUpToDate must not use the entry as a proof that the
+// live child matches the desired child.
+func TestChildIsUpToDate_whenSSAEntryFromOnDeleteSyncAfterApply_sendsDryRun(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-on-delete-after-apply", "value")
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 1), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateOnDeleteStrategy{},
+		parent:         parent,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed := newObservedChild(parent, newDesiredChild("child-on-delete-after-apply", "changed"), 2)
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateOnDeleteStrategy{},
+		parent:         parent,
+		observed:       changed,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dryRunsBefore := f.dryRunCount
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 3), nil }
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateOnDelete, parent, changed, desired, true)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upToDate {
+		t.Error("expected the changed child to be not up to date")
+	}
+	if got := f.dryRunCount - dryRunsBefore; got != 1 {
+		t.Errorf("expected 1 dry-run request, got %d", got)
+	}
+}
+
+// A Recreate sync kept the child after an equal dry-run and stored an entry.
+// Then the update method changes to RollingInPlace. ChildIsUpToDate must not
+// use the entry of the other method.
+func TestChildIsUpToDate_whenSSAEntryHasOtherMethod_sendsDryRun(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-other-method", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	if err := applyRecreate(t, f, parent, observed, desired.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	dryRunsBefore := f.dryRunCount
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingInPlace, parent, observed, desired, true)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !upToDate {
+		t.Error("expected the child to be up to date after the dry-run")
+	}
+	if got := f.dryRunCount - dryRunsBefore; got != 1 {
+		t.Errorf("expected 1 dry-run request, got %d", got)
+	}
+}
+
+type childUpdateRollingRecreateStrategy struct{}
+
+func (m childUpdateRollingRecreateStrategy) GetMethod(string, string) v1alpha1.ChildUpdateMethod {
+	return v1alpha1.ChildUpdateRollingRecreate
+}
+
+// mustSSAHash returns the hash that ServerSideApply.Apply stores for desired.
+func mustSSAHash(t *testing.T, parent, desired *unstructured.Unstructured) uint64 {
+	t.Helper()
+	owned := desired.DeepCopy()
+	addControllerRef(parent, owned)
+	_, _, hash, err := ssaApplyData(owned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hash
 }

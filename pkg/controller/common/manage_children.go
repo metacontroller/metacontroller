@@ -291,12 +291,24 @@ type lastUpdate struct {
 	resourcegeneration int64
 	resourceversion    string
 	uid                types.UID
-	// applied is true if the child has the desired child of hash. It is
-	// false if Metacontroller stored the entry without an apply, for example
-	// after the API server rejected the dry run, or for the OnDelete method.
+	// applied is true if Metacontroller applied the desired child of hash to
+	// the child with this UID. Another client can change the child after
+	// the apply. The entry keeps applied after a sync that does not apply,
+	// for example after the API server rejected the dry run, or for the
+	// OnDelete method, if the UID and the hash do not change. The recreate
+	// rule of issue 1376 uses this field. See desiredUnchangedSinceLastApply.
 	applied bool
+	// liveMatch is true if the live child matched the desired child of hash
+	// at resourcegeneration (or at resourceversion if the generation is 0).
+	// Only storeState in ServerSideApply.Apply sets it: after an apply, or
+	// after a recreate decision that keeps the child (ssaRecreateKeep). This
+	// decision also includes the Invalid dry run of issue 1376. Metacontroller
+	// then keeps the child as it is, so the rollout must not wait for it. A
+	// sync that does not apply sets liveMatch to false. A rolling update uses
+	// this field. See ChildIsUpToDate.
+	liveMatch bool
 	// method is the update method of the sync that stored the entry. Apply
-	// uses the entry only for the same method.
+	// and ChildIsUpToDate use the entry only for the same method.
 	method v1alpha1.ChildUpdateMethod
 }
 
@@ -304,12 +316,13 @@ type LastUpdateCache struct {
 	SyncMap[string, *lastUpdate]
 }
 
-// Set stores an entry for a child that has the desired child of hash.
+// Set stores an entry for a live child that matches the desired child of
+// hash. The entry has applied and liveMatch.
 func (c *LastUpdateCache) Set(key string, method v1alpha1.ChildUpdateMethod, hash uint64, generation int64, resourceVersion string, uid types.UID) {
-	c.set(key, method, hash, generation, resourceVersion, uid, true)
+	c.set(key, method, hash, generation, resourceVersion, uid, true, true)
 }
 
-func (c *LastUpdateCache) set(key string, method v1alpha1.ChildUpdateMethod, hash uint64, generation int64, resourceVersion string, uid types.UID, applied bool) {
+func (c *LastUpdateCache) set(key string, method v1alpha1.ChildUpdateMethod, hash uint64, generation int64, resourceVersion string, uid types.UID, applied, liveMatch bool) {
 	if c == nil {
 		return
 	}
@@ -319,6 +332,7 @@ func (c *LastUpdateCache) set(key string, method v1alpha1.ChildUpdateMethod, has
 		resourceversion:    resourceVersion,
 		uid:                uid,
 		applied:            applied,
+		liveMatch:          liveMatch,
 		method:             method,
 	})
 }
@@ -413,24 +427,22 @@ func updateChildren(ctx context.Context, client *dynamicclientset.ResourceClient
 	return utilerrors.NewAggregate(errs)
 }
 
-func isCacheInvalid(cache *LastUpdateCache, cacheKeyName string, observed *unstructured.Unstructured, desiredHash uint64) bool {
-	lastUpdated, ok := cache.Load(cacheKeyName)
+// cacheEntryMatches returns true if entry is for the observed child and the
+// desired child of desiredHash, and the observed child did not change after
+// Metacontroller stored the entry. A nil entry does not match. The function
+// does not examine applied, liveMatch, or method.
+func cacheEntryMatches(entry *lastUpdate, observed *unstructured.Unstructured, desiredHash uint64) bool {
 	switch {
-	case !ok:
-		logging.Logger.Info("No cache entry found for observed object", "name", cacheKeyName)
-	case lastUpdated.uid != observed.GetUID():
-		logging.Logger.Info("Observed UID has changed since last update, invalidating cache", "name", cacheKeyName, "observedUID", observed.GetUID(), "cachedUID", lastUpdated.uid)
-	case lastUpdated.hash != desiredHash:
-		logging.Logger.Info("Observed object has changed since last update, invalidating cache", "name", cacheKeyName)
-	case observed.GetGeneration() == 0 && observed.GetResourceVersion() != lastUpdated.resourceversion:
-		logging.Logger.Info("Observed generation is 0, using resourceVersion for cache validation. Observed object has changed since last update, invalidating cache", "name", cacheKeyName, "observedResourceVersion", observed.GetResourceVersion(), "cachedResourceVersion", lastUpdated.resourceversion)
-	case lastUpdated.resourcegeneration != observed.GetGeneration():
-		logging.Logger.Info("Observed generation has changed since last update, invalidating cache", "name", cacheKeyName, "observedGeneration", observed.GetGeneration(), "cachedGeneration", lastUpdated.resourcegeneration)
-	default:
-		logging.Logger.Info("Cache hit for observed object with no changes detected", "name", cacheKeyName)
+	case entry == nil:
 		return false
+	case entry.uid != observed.GetUID(), entry.hash != desiredHash:
+		return false
+	case observed.GetGeneration() == 0 && observed.GetResourceVersion() != entry.resourceversion:
+		// Some objects do not have a generation. Use the resourceVersion.
+		return false
+	default:
+		return observed.GetGeneration() == entry.resourcegeneration
 	}
-	return true
 }
 
 func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
@@ -460,9 +472,11 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	// the desired child. If the previous entry shows that the child already
 	// has this desired child, the new entry keeps this information. A
 	// rejected dry run does not change the child.
+	// The new entry does not have liveMatch, because the live child can be
+	// different from the desired child.
 	storeNotApplied := func() {
 		applied := desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKeyName, op.observed, desiredHash)
-		lastUpdatedCache.set(cacheKeyName, method, desiredHash, op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID(), applied)
+		lastUpdatedCache.set(cacheKeyName, method, desiredHash, op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID(), applied, false)
 		logging.Logger.Info("Cache updated", "name", cacheKeyName, "applied", applied)
 	}
 
@@ -476,9 +490,20 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		// this sync. For example, an OnDelete sync does not update the
 		// child. A rolling update must update it.
 		lastUpdated, ok := lastUpdatedCache.Load(cacheKeyName)
-		if ok && lastUpdated.method == method && !isCacheInvalid(lastUpdatedCache, cacheKeyName, op.observed, desiredHash) {
+		switch {
+		case !ok:
+			logging.Logger.Info("No cache entry found for observed object", "name", cacheKeyName)
+		case lastUpdated.method == method && cacheEntryMatches(lastUpdated, op.observed, desiredHash):
 			// Cache is valid, no need to apply server-side apply since there are no changes detected, we can skip the update to avoid unnecessary API calls and potential conflicts
+			logging.Logger.Info("Cache hit for observed object with no changes detected", "name", cacheKeyName)
 			return nil
+		default:
+			logging.Logger.Info("Cache entry does not match the observed object, examining the child", "name", cacheKeyName,
+				"cachedMethod", lastUpdated.method, "method", method,
+				"cachedUID", lastUpdated.uid, "observedUID", op.observed.GetUID(),
+				"desiredChanged", lastUpdated.hash != desiredHash,
+				"cachedGeneration", lastUpdated.resourcegeneration, "observedGeneration", op.observed.GetGeneration(),
+				"cachedResourceVersion", lastUpdated.resourceversion, "observedResourceVersion", op.observed.GetResourceVersion())
 		}
 
 		// Check the update strategy for this child kind.
