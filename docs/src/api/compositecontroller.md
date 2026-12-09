@@ -248,16 +248,24 @@ these values:
 | `RollingRecreate` | Delete each child that differs from the desired state, one at a time, and recreate each child before moving on to the next one. Pause the rollout if at any time one of the children that have already been updated fails one or more [status checks](#child-update-status-checks). |
 | `RollingInPlace` | Update each child that differs from the desired state, one at a time. Pause the rollout if at any time one of the children that have already been updated fails one or more [status checks](#child-update-status-checks). |
 
-During a rolling update, Metacontroller sets the condition `Updated` in the
-parent status. The condition is `True` with reason `OnLatestRevision` only
-when all of these statements are true:
+If a child resource uses a rolling update method, Metacontroller sets the
+condition `Updated` in the parent status at each sync. This also applies
+after a rollout is complete. The condition is `True` with reason
+`OnLatestRevision` only when all of these statements are true:
 
-- Every rolling child is updated.
+- Metacontroller observes every rolling child. Metacontroller does not
+  observe a child that is not in its cache.
+- Every rolling child matches the desired state of the latest revision.
 - No rolling child is being deleted.
+- Each `RollingInPlace` child that reports `status.observedGeneration` has
+  observed its current `metadata.generation`.
 - Every rolling child passes the [status checks](#child-update-status-checks).
 
 Otherwise, the condition is `False`. The reason is `RolloutProgressing`
-or `RolloutWaiting`.
+or `RolloutWaiting`. After a rollout is complete, a rolling child can fail
+one of these checks. Then the condition changes to `False` with reason
+`RolloutWaiting`. For example, a rolling child fails a status check, or a
+rolling child is missing.
 
 These checks apply to the rolling children that the latest revision desires.
 These are the children in the latest sync hook response. A child that the
