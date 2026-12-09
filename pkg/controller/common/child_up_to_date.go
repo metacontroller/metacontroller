@@ -24,6 +24,7 @@ import (
 	dynamicclientset "metacontroller/pkg/dynamic/clientset"
 
 	"github.com/cespare/xxhash/v2"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -104,7 +105,8 @@ func ChildIsUpToDate(
 	if err != nil {
 		return false, err
 	}
-	entry, ok := lastUpdatedCache.Load(lastUpdateCacheKey(client, sanitized))
+	cacheKey := lastUpdateCacheKey(client, sanitized)
+	entry, ok := lastUpdatedCache.Load(cacheKey)
 	if ok && entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash) {
 		return true, nil
 	}
@@ -112,5 +114,19 @@ func ChildIsUpToDate(
 		return false, nil
 	}
 
-	return ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
+	equal, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
+	if apierrors.IsInvalid(err) && isRecreateMethod(method) && desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash) {
+		// ServerSideApply.Apply keeps such a child for the Recreate
+		// methods. See recreateDecision and issue 1376. The rollout check
+		// must make the same decision. Else the rollout waits for a child
+		// that Apply does not change.
+		return true, nil
+	}
+	return equal, err
+}
+
+// isRecreateMethod returns true for the update methods that delete and
+// create a child to update it.
+func isRecreateMethod(method v1alpha1.ChildUpdateMethod) bool {
+	return method == v1alpha1.ChildUpdateRecreate || method == v1alpha1.ChildUpdateRollingRecreate
 }

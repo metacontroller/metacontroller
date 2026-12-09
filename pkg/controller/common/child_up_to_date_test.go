@@ -460,3 +460,70 @@ func mustSSAHash(t *testing.T, parent, desired *unstructured.Unstructured) uint6
 	}
 	return hash
 }
+
+// Metacontroller applied the desired child. Then another client changed an
+// immutable field, so the dry-run returns Invalid. Apply keeps such a child
+// for the Recreate methods (issue 1376). The rollout check must also count it
+// as updated. Else the rollout waits for a child that Apply does not change.
+func TestChildIsUpToDate_whenSSADryRunIsInvalidAndDesiredUnchanged_returnsTrue(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-invalid-unchanged", "value")
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 1), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRollingRecreateStrategy{},
+		parent:         parent,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed := newObservedChild(parent, newDesiredChild("child-invalid-unchanged", "changed"), 2)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, newInvalid(desired.GetName(), "field is immutable")
+	}
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingRecreate, parent, changed, desired, true)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !upToDate {
+		t.Error("expected the child to be up to date, because Apply keeps it")
+	}
+}
+
+// The same Invalid dry-run with an in-place method is an error. Apply does
+// not keep the child for an in-place method.
+func TestChildIsUpToDate_whenSSADryRunIsInvalidAndMethodIsInPlace_returnsError(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-invalid-in-place", "value")
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 1), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRollingInPlaceStrategy{},
+		parent:         parent,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed := newObservedChild(parent, newDesiredChild("child-invalid-in-place", "changed"), 2)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, newInvalid(desired.GetName(), "field is immutable")
+	}
+
+	_, err = ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingInPlace, parent, changed, desired, true)
+
+	if !apierrors.IsInvalid(err) {
+		t.Errorf("expected an Invalid error, got %v", err)
+	}
+}
