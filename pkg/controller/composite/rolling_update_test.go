@@ -17,6 +17,7 @@ limitations under the License.
 package composite
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -139,7 +140,7 @@ func TestSyncRevisionClaims_whenLatestRevisionDropsChild_removesClaim(t *testing
 	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{observedA, childB, childC})
 
 	pc.syncRevisionClaims([]*parentRevision{latest, older})
-	err = pc.shouldContinueRolling(latest, observed)
+	err = pc.shouldContinueRolling(context.Background(), latest, observed)
 
 	if got := latest.revision.Children[0].Names; !reflect.DeepEqual(got, []string{"a"}) {
 		t.Errorf("expected latest revision claims [a], got %v", got)
@@ -176,7 +177,7 @@ func TestShouldContinueRolling_whenChildIsTerminating_returnsError(t *testing.T)
 	terminating.SetDeletionTimestamp(&now)
 	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{terminating})
 
-	err = pc.shouldContinueRolling(latest, observed)
+	err = pc.shouldContinueRolling(context.Background(), latest, observed)
 
 	if err == nil || !strings.Contains(err.Error(), "is being deleted") {
 		t.Fatalf("expected a 'being deleted' error, got %v", err)

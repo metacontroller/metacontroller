@@ -24,7 +24,6 @@ import (
 	"metacontroller/pkg/logging"
 	"strings"
 
-	"github.com/cespare/xxhash/v2"
 	"k8s.io/utils/ptr"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
@@ -439,14 +438,13 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 
 	h.claimOwnership(op)
 
-	op.desired = sanitizeForSSACompare(op.desired)
-
-	data, err := json.Marshal(op.desired)
+	var data []byte
+	var desiredHash uint64
+	var err error
+	op.desired, data, desiredHash, err = ssaApplyData(op.desired)
 	if err != nil {
 		return err
 	}
-
-	desiredHash := xxhash.Sum64(data)
 	cacheKeyName := lastUpdateCacheKey(h.client, op.desired)
 
 	storeState := func(generation int64, resourceVersion string, uid types.UID) {
@@ -560,15 +558,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 
 func (h *baseApply) claimOwnership(op *ApplyOperation) {
 	// We always claim everything we create or update.
-	controllerRef := MakeControllerRef(op.parent)
-	ownerRefs := op.desired.GetOwnerReferences()
-	for _, ref := range ownerRefs {
-		if ref.UID == controllerRef.UID {
-			return // already owned
-		}
-	}
-	ownerRefs = append(ownerRefs, *controllerRef)
-	op.desired.SetOwnerReferences(ownerRefs)
+	addControllerRef(op.parent, op.desired)
 }
 
 func (h *baseApply) childUpdateRecreate(ctx context.Context, op *ApplyOperation) error {

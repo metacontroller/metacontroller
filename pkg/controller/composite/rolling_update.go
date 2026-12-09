@@ -17,6 +17,7 @@ limitations under the License.
 package composite
 
 import (
+	"context"
 	"fmt"
 	"metacontroller/pkg/controller/common"
 	"metacontroller/pkg/controller/common/api"
@@ -26,13 +27,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+	dynamicclientset "metacontroller/pkg/dynamic/clientset"
 	dynamicdiscovery "metacontroller/pkg/dynamic/discovery"
 	dynamicobject "metacontroller/pkg/dynamic/object"
 )
 
 const updatedConditionType = "Updated"
 
-func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision, observedChildren api.ObjectMap) error {
+func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisions []*parentRevision, observedChildren api.ObjectMap) error {
 	// Reconcile the set of existing child claims in ControllerRevisions.
 	claimed := pc.syncRevisionClaims(parentRevisions)
 
@@ -68,12 +70,14 @@ func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision,
 				// The child wasn't observed, so we don't know if it'll match latest.
 				continue
 			}
-			updated, err := common.ApplyUpdate(child, desiredChild)
+			// Do not send a dry-run request here. This check is only an
+			// optimization, and it can run for many children on each sync.
+			upToDate, err := pc.childIsUpToDate(ctx, latest.parent, child, desiredChild, false)
 			if err != nil {
 				// We can't prove it'll be a no-op, so don't move it to latest.
 				continue
 			}
-			if common.DeepEqual(child, updated) {
+			if upToDate {
 				// This will be a no-op update, so move it immediately instead of
 				// waiting until the next sync. In addition to reducing unnecessary
 				// ControllerRevision updates, this helps ensure that the overall sync
@@ -110,7 +114,7 @@ func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision,
 			// We only continue to push more children into the latest revision if all
 			// the children already in the latest revision are happy, where "happy" is
 			// defined by the statusChecks in each child type's updateStrategy.
-			if err := pc.shouldContinueRolling(latest, observedChildren); err != nil {
+			if err := pc.shouldContinueRolling(ctx, latest, observedChildren); err != nil {
 				// Add status condition to explain what we're waiting for.
 				updatedCondition := &dynamicobject.StatusCondition{
 					Type:    updatedConditionType,
@@ -158,7 +162,7 @@ func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision,
 	return nil
 }
 
-func (pc *parentController) shouldContinueRolling(latest *parentRevision, observedChildren api.ObjectMap) error {
+func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *parentRevision, observedChildren api.ObjectMap) error {
 	// We continue rolling only if all children claimed by the latest revision
 	// are updated and were observed in a "happy" state, according to the
 	// user-supplied, resource-specific status checks.
@@ -185,13 +189,12 @@ func (pc *parentController) shouldContinueRolling(latest *parentRevision, observ
 				return fmt.Errorf("child %v %v is being deleted", ck.Kind, name)
 			}
 			// Is this child up-to-date with what the latest revision wants?
-			// Apply the latest update to it and see if anything changes.
 			update := latest.desiredChildMap.FindGroupKindName(groupKind, name)
-			updated, err := common.ApplyUpdate(child, update)
+			upToDate, err := pc.childIsUpToDate(ctx, latest.parent, child, update, true)
 			if err != nil {
 				return fmt.Errorf("can't check if child %v %v is updated: %w", ck.Kind, name, err)
 			}
-			if !common.DeepEqual(child, updated) {
+			if !upToDate {
 				return fmt.Errorf("child %v %v is not updated yet", ck.Kind, name)
 			}
 			// For RollingInPlace, we should check ObservedGeneration (if possible)
@@ -237,6 +240,22 @@ func findObservedChild(observedChildren api.ObjectMap, parent *unstructured.Unst
 		return observedChildren.FindGroupKindName(groupKind, namespace+"/"+name)
 	}
 	return nil
+}
+
+// childIsUpToDate returns true if the observed child matches the desired
+// child. It uses the apply strategy of Metacontroller. If dryRun is true, it
+// can send a dry-run request to the API server.
+func (pc *parentController) childIsUpToDate(ctx context.Context, parent, observed, desired *unstructured.Unstructured, dryRun bool) (bool, error) {
+	// Only server-side apply sends requests, so only it needs a client.
+	var client *dynamicclientset.ResourceClient
+	if pc.ssaOptions != nil && pc.ssaOptions.Strategy == common.ApplyStrategyServerSideApply {
+		var err error
+		client, err = pc.dynClient.Kind(desired.GetAPIVersion(), desired.GetKind())
+		if err != nil {
+			return false, err
+		}
+	}
+	return common.ChildIsUpToDate(ctx, client, pc.ssaOptions, parent, observed, desired, dryRun)
 }
 
 func (pc *parentController) syncRevisionClaims(parentRevisions []*parentRevision) childClaimMap {

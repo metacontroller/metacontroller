@@ -195,7 +195,7 @@ func (pc *parentController) syncRevisions(ctx context.Context, parent *unstructu
 	}
 
 	// Manipulate revisions to proceed with any ongoing rollout, if possible.
-	if err := pc.syncRollingUpdate(parentRevisions, observedChildren); err != nil {
+	if err := pc.syncRollingUpdate(ctx, parentRevisions, observedChildren); err != nil {
 		return nil, err
 	}
 

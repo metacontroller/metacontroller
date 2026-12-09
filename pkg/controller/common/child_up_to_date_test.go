@@ -1,0 +1,230 @@
+/*
+Copyright 2026 Metacontroller authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    https://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package common
+
+import (
+	"context"
+	"testing"
+
+	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+	. "metacontroller/pkg/internal/testutils/common"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+type childUpdateRollingInPlaceStrategy struct{}
+
+func (m childUpdateRollingInPlaceStrategy) GetMethod(string, string) v1alpha1.ChildUpdateMethod {
+	return v1alpha1.ChildUpdateRollingInPlace
+}
+
+// This is the regression test for issue 1037. Before the fix, a rolling
+// update under server-side apply never found an updated child, because the
+// child has no last-applied annotation.
+func TestChildIsUpToDate_whenSSAAppliedSameDesiredChild_returnsTrueWithoutDryRun(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-applied", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+	cleanupCacheEntry(t, f.client, desired)
+
+	// The child exists with an old desired state. Metacontroller applies the
+	// new desired state. This fills lastUpdatedCache.
+	old := newDesiredChild("child-applied", "old")
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateRollingInPlaceStrategy{},
+		parent:         parent,
+		observed:       newObservedChild(parent, old, 0),
+		desired:        desired.DeepCopy(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchesAfterApply := f.patchCount
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !upToDate {
+		t.Error("expected the child to be up to date")
+	}
+	if f.patchCount != patchesAfterApply {
+		t.Errorf("expected no API request, got %d", f.patchCount-patchesAfterApply)
+	}
+
+	// The old check, a 3-way merge, finds a diff for the same child.
+	updated, err := ApplyUpdate(observed, desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if DeepEqual(observed, updated) {
+		t.Error("expected the 3-way merge to find a diff under server-side apply")
+	}
+}
+
+func TestChildIsUpToDate_whenSSACacheMissAndNoDryRun_returnsFalseWithoutRequest(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-no-dry-run", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+	cleanupCacheEntry(t, f.client, desired)
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upToDate {
+		t.Error("expected false when there is no cache entry and no dry-run")
+	}
+	if f.patchCount != 0 {
+		t.Errorf("expected no API request, got %d", f.patchCount)
+	}
+}
+
+func TestChildIsUpToDate_whenSSACacheMissAndDryRunIsEqual_returnsTrueAndFillsCache(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-dry-run-equal", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+	cleanupCacheEntry(t, f.client, desired)
+
+	for i := 0; i < 2; i++ {
+		upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !upToDate {
+			t.Fatalf("call %d: expected the child to be up to date", i)
+		}
+	}
+	if f.dryRunCount != 1 {
+		t.Errorf("expected 1 dry-run request, the second call must use the cache, got %d", f.dryRunCount)
+	}
+}
+
+// A dry-run that changes the spec returns a new generation. This is not an
+// error: it shows that the child is not up to date.
+func TestChildIsUpToDate_whenSSADryRunChangesChild_returnsFalse(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-dry-run-diff", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-dry-run-diff", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	cleanupCacheEntry(t, f.client, desired)
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upToDate {
+		t.Error("expected the child to be not up to date")
+	}
+}
+
+func TestChildIsUpToDate_whenSSADryRunConflicts_returnsError(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-dry-run-conflict", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewConflict(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), nil)
+	}
+	cleanupCacheEntry(t, f.client, desired)
+
+	_, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+
+	if !apierrors.IsConflict(err) {
+		t.Errorf("expected a Conflict error, got %v", err)
+	}
+}
+
+func TestChildIsUpToDate_whenDynamicApply_usesThreeWayMerge(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-dynamic", "value")
+	created, err := ApplyUpdate(desired, desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := &ApplyOptions{Strategy: ApplyStrategyDynamicApply}
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, options, parent, created, desired, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !upToDate {
+		t.Error("expected the child to be up to date")
+	}
+
+	upToDate, err = ChildIsUpToDate(context.Background(), f.client, options, parent, created, newDesiredChild("child-dynamic", "new"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upToDate {
+		t.Error("expected the child to be not up to date")
+	}
+	if f.patchCount != 0 {
+		t.Errorf("expected no API request with dynamic apply, got %d", f.patchCount)
+	}
+}
+
+// An OnDelete sync stores a cache entry without an update. The rollout must
+// not use that entry as a proof that the child is updated.
+func TestChildIsUpToDate_whenSSACacheEntryIsSkipped_sendsDryRun(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-skipped", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-skipped", "old"), 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateOnDeleteStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired.DeepCopy(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, parent, observed, desired, true)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upToDate {
+		t.Error("expected the child to be not up to date")
+	}
+	if f.dryRunCount != 1 {
+		t.Errorf("expected 1 dry-run request, got %d", f.dryRunCount)
+	}
+}
