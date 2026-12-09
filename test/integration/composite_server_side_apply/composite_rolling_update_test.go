@@ -42,3 +42,19 @@ func TestRollingUpdate_whenServerSideApplyAndRollingRecreate_updatesAllChildren(
 
 	f.RunCompositeRollingUpdate(framework.RollingUpdateCase{Namespace: "test-ssa-rolling-recreate", KindPrefix: "TestSSARollingRecreate", Method: v1alpha1.ChildUpdateRollingRecreate})
 }
+
+// TestRollingUpdate_whenServerSideApplyAndGeneratedSelector_updatesAllChildren
+// tests a rolling update with server-side apply when Metacontroller adds the
+// controller-uid label to the children. The hash of the desired child must
+// include this label, the same as the object that Apply sends.
+func TestRollingUpdate_whenServerSideApplyAndGeneratedSelector_updatesAllChildren(t *testing.T) {
+	f := framework.NewFixture(t)
+	defer f.TearDown()
+
+	f.RunCompositeRollingUpdate(framework.RollingUpdateCase{
+		Namespace:        "test-ssa-rolling-generate-selector",
+		KindPrefix:       "TestSSARollingGenerateSelector",
+		Method:           v1alpha1.ChildUpdateRollingInPlace,
+		GenerateSelector: true,
+	})
+}
