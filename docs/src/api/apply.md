@@ -327,8 +327,9 @@ child. Then the hook did not change an immutable field. A desired child that
 the API server rejected, or that the `OnDelete` method did not apply, does not
 count. The Invalid error
 can come from a mutating admission webhook (see below). Metacontroller keeps
-the child. It does not try again until the desired child changes, or until the
-generation of the child changes. Metacontroller keeps the last desired child
+the child. It does not try again until the desired child changes, the
+generation of the child changes, or another client changes a field that
+Metacontroller applied. Metacontroller keeps the last desired child
 in memory only. After a restart, Metacontroller does not know the last
 desired child. Then an Invalid error causes the create dry-run of step 3, and
 Metacontroller can recreate the child one time.
@@ -360,9 +361,11 @@ child stays deleted until the quota has space.
 If the API server rejects the update dry-run with a BadRequest or Forbidden
 error, Metacontroller does not delete the child. It logs the error. An
 admission webhook can return such an error. Metacontroller does not try again
-until the desired child changes, or until the generation of the child changes.
-For a child kind with a generation, a change to only the labels, annotations,
-or status of the child does not cause a new try. Some kinds have no
+until the desired child changes, the generation of the child changes, or
+another client changes a field that Metacontroller applied. For a child kind
+with a generation, a change to only the status of the child does not cause a
+new try. A change to a label or an annotation causes a new try only if
+Metacontroller applied this label or annotation. Some kinds have no
 generation, for example a ConfigMap. For these kinds, each change of the
 child causes a new try. A new UID of the child or a restart of Metacontroller
 also causes a new try. In a rolling update, the rollout check sends its own

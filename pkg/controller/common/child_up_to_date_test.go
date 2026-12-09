@@ -568,7 +568,7 @@ func TestChildIsUpToDate_whenSSADryRunSucceedsAfterRejection_makesCacheEntryNotM
 		t.Error("expected the child to be not up to date")
 	}
 	entry, ok := lastUpdatedCache.Load(key)
-	if ok && cacheEntryMatches(entry, observed, mustSSAHash(t, parent, desired)) {
+	if ok && cacheEntryMatches(entry, observed, mustSSAHash(t, parent, desired), ssaTestOptions.FieldManager) {
 		t.Error("expected no matching cache entry after the dry-run succeeded with a diff")
 	}
 }
@@ -619,7 +619,7 @@ func TestChildIsUpToDate_whenSSADryRunSucceedsAfterRejection_keepsApplied(t *tes
 	}
 	key := lastUpdateCacheKey(f.client, desired)
 	hash := mustSSAHash(t, parent, desired)
-	if entry, ok := lastUpdatedCache.Load(key); ok && cacheEntryMatches(entry, changed, hash) {
+	if entry, ok := lastUpdatedCache.Load(key); ok && cacheEntryMatches(entry, changed, hash, ssaTestOptions.FieldManager) {
 		t.Error("expected no matching cache entry after the dry-run succeeded with a diff")
 	}
 	if !desiredUnchangedSinceLastApply(lastUpdatedCache, key, changed, hash) {
@@ -666,7 +666,7 @@ func TestChildIsUpToDate_whenSSADryRunIsInvalidAfterRejection_makesCacheEntryNot
 		t.Fatalf("expected an Invalid error, got %v", err)
 	}
 	key := lastUpdateCacheKey(f.client, desired)
-	if entry, ok := lastUpdatedCache.Load(key); ok && cacheEntryMatches(entry, observed, mustSSAHash(t, parent, desired)) {
+	if entry, ok := lastUpdatedCache.Load(key); ok && cacheEntryMatches(entry, observed, mustSSAHash(t, parent, desired), ssaTestOptions.FieldManager) {
 		t.Error("expected no matching cache entry after the Invalid dry-run")
 	}
 	dryRunsBefore := f.dryRunCount

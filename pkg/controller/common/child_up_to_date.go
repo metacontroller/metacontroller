@@ -107,7 +107,7 @@ func ChildIsUpToDate(
 	}
 	cacheKey := lastUpdateCacheKey(client, sanitized)
 	entry, ok := lastUpdatedCache.Load(cacheKey)
-	if ok && entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash) {
+	if ok && entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash, applyOptions.FieldManager) {
 		return true, nil
 	}
 	if !dryRun {
@@ -116,7 +116,7 @@ func ChildIsUpToDate(
 
 	equal, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
 	keep := apierrors.IsInvalid(err) && isRecreateMethod(method) && desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash)
-	if ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash) && dryRunNeedsApply(method, equal, err, keep) {
+	if ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash, applyOptions.FieldManager) && dryRunNeedsApply(method, equal, err, keep) {
 		// The entry is from a sync that did not apply, for example after a
 		// Forbidden dry-run. Such an entry stops ServerSideApply.Apply until
 		// the child or the desired child changes. Now the dry-run gives a
@@ -125,7 +125,7 @@ func ChildIsUpToDate(
 		// examines the child again. Keep applied, the UID, and the hash.
 		// The rule of issue 1376 uses them if a later dry-run returns
 		// Invalid.
-		lastUpdatedCache.set(cacheKey, entry.method, entry.hash, noMatchGeneration, "", entry.uid, entry.applied, false)
+		lastUpdatedCache.set(cacheKey, entry.method, entry.hash, noMatchGeneration, "", entry.uid, entry.ownedFieldsHash, entry.applied, false)
 	}
 	if keep {
 		// ServerSideApply.Apply keeps such a child for the Recreate

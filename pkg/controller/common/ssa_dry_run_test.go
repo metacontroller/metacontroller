@@ -818,3 +818,68 @@ func TestServerSideApply_whenRecreateAndInvalidAfterAppliedAndForbidden_keepsChi
 		t.Errorf("expected no create dry-run request, got %d", f.createCount)
 	}
 }
+
+// Another client changes a label that the hook sets. The generation of the
+// child does not change, but the API server moves the field to the
+// managedFields entry of the other client. The second Apply must apply the
+// desired child again. See issue 1393.
+func TestServerSideApply_whenOwnedFieldTakenOver_appliesAgain(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-owned-fields", "value")
+	desired.SetLabels(map[string]string{"app": "desired"})
+	ownedFields := `{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:key":{}}}`
+	applied := newObservedChild(parent, desired, 1)
+	applied.SetManagedFields([]metav1.ManagedFieldsEntry{{
+		Manager:   ssaTestOptions.FieldManager,
+		Operation: metav1.ManagedFieldsOperationApply,
+		FieldsV1:  metav1.NewFieldsV1(ownedFields),
+	}})
+	f.patchResult = func() (*unstructured.Unstructured, error) { return applied.DeepCopy(), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func(observed *unstructured.Unstructured) {
+		t.Helper()
+		if err := applier.Apply(context.Background(), &ApplyOperation{
+			updateStrategy: childUpdateInPlaceStrategy{},
+			parent:         parent,
+			observed:       observed,
+			desired:        desired.DeepCopy(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	apply(nil)
+	if f.patchCount != 1 {
+		t.Fatalf("expected 1 apply patch for the create, got %d", f.patchCount)
+	}
+	apply(applied.DeepCopy())
+	if f.patchCount != 1 {
+		t.Fatalf("expected no apply patch for an unchanged child, got %d patches", f.patchCount)
+	}
+
+	changed := applied.DeepCopy()
+	changed.SetLabels(map[string]string{"app": "other"})
+	changed.SetResourceVersion("11")
+	changed.SetManagedFields([]metav1.ManagedFieldsEntry{
+		{
+			Manager:   ssaTestOptions.FieldManager,
+			Operation: metav1.ManagedFieldsOperationApply,
+			FieldsV1:  metav1.NewFieldsV1(`{"f:spec":{"f:key":{}}}`),
+		},
+		{
+			Manager:   "kubectl",
+			Operation: metav1.ManagedFieldsOperationUpdate,
+			FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}}}`),
+		},
+	})
+	apply(changed)
+
+	if f.patchCount != 2 {
+		t.Errorf("expected an apply patch after another client took over an owned field, got %d patches", f.patchCount)
+	}
+}

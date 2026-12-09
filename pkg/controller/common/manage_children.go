@@ -24,6 +24,7 @@ import (
 	"metacontroller/pkg/logging"
 	"strings"
 
+	"github.com/cespare/xxhash/v2"
 	"k8s.io/utils/ptr"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
@@ -310,6 +311,9 @@ type lastUpdate struct {
 	// method is the update method of the sync that stored the entry. Apply
 	// and ChildIsUpToDate use the entry only for the same method.
 	method v1alpha1.ChildUpdateMethod
+	// ownedFieldsHash is the hash of the server-side apply managedFields
+	// entry of Metacontroller. See ownedFieldsHash.
+	ownedFieldsHash uint64
 }
 
 type LastUpdateCache struct {
@@ -318,11 +322,11 @@ type LastUpdateCache struct {
 
 // Set stores an entry for a live child that matches the desired child of
 // hash. The entry has applied and liveMatch.
-func (c *LastUpdateCache) Set(key string, method v1alpha1.ChildUpdateMethod, hash uint64, generation int64, resourceVersion string, uid types.UID) {
-	c.set(key, method, hash, generation, resourceVersion, uid, true, true)
+func (c *LastUpdateCache) Set(key string, method v1alpha1.ChildUpdateMethod, hash uint64, generation int64, resourceVersion string, uid types.UID, ownedHash uint64) {
+	c.set(key, method, hash, generation, resourceVersion, uid, ownedHash, true, true)
 }
 
-func (c *LastUpdateCache) set(key string, method v1alpha1.ChildUpdateMethod, hash uint64, generation int64, resourceVersion string, uid types.UID, applied, liveMatch bool) {
+func (c *LastUpdateCache) set(key string, method v1alpha1.ChildUpdateMethod, hash uint64, generation int64, resourceVersion string, uid types.UID, ownedHash uint64, applied, liveMatch bool) {
 	if c == nil {
 		return
 	}
@@ -334,7 +338,34 @@ func (c *LastUpdateCache) set(key string, method v1alpha1.ChildUpdateMethod, has
 		applied:            applied,
 		liveMatch:          liveMatch,
 		method:             method,
+		ownedFieldsHash:    ownedHash,
 	})
+}
+
+// ownedFieldsHash returns the hash of the fields that manager owns with
+// server-side apply in obj. It returns 0 if obj does not have such a
+// managedFields entry.
+//
+// A change of a label, an annotation, a finalizer or an owner reference does
+// not change metadata.generation. Thus cacheEntryMatches cannot use the
+// generation to find such a change. If another client changes or removes a
+// field that Metacontroller applied, the API server removes this field from
+// the managedFields entry of Metacontroller. A status write or a field of
+// another field manager does not change this entry. The check uses the
+// managedFields of the child in the informer cache. If the informer removes
+// the managedFields, the hash is always 0 and the check does not find a
+// change.
+func ownedFieldsHash(obj *unstructured.Unstructured, manager string) uint64 {
+	if obj == nil {
+		return 0
+	}
+	for _, entry := range obj.GetManagedFields() {
+		if entry.Manager == manager && entry.Operation == metav1.ManagedFieldsOperationApply &&
+			entry.Subresource == "" && entry.FieldsV1 != nil {
+			return xxhash.Sum64(entry.FieldsV1.GetRawBytes())
+		}
+	}
+	return 0
 }
 
 func NewLastUpdateCache() *LastUpdateCache {
@@ -430,8 +461,9 @@ func updateChildren(ctx context.Context, client *dynamicclientset.ResourceClient
 // cacheEntryMatches returns true if entry is for the observed child and the
 // desired child of desiredHash, and the observed child did not change after
 // Metacontroller stored the entry. A nil entry does not match. The function
-// does not examine applied, liveMatch, or method.
-func cacheEntryMatches(entry *lastUpdate, observed *unstructured.Unstructured, desiredHash uint64) bool {
+// does not examine applied, liveMatch, or method. fieldManager is the field
+// manager of Metacontroller for server-side apply. See ownedFieldsHash.
+func cacheEntryMatches(entry *lastUpdate, observed *unstructured.Unstructured, desiredHash uint64, fieldManager string) bool {
 	switch {
 	case entry == nil:
 		return false
@@ -439,6 +471,10 @@ func cacheEntryMatches(entry *lastUpdate, observed *unstructured.Unstructured, d
 		return false
 	case observed.GetGeneration() == 0 && observed.GetResourceVersion() != entry.resourceversion:
 		// Some objects do not have a generation. Use the resourceVersion.
+		return false
+	case entry.ownedFieldsHash != ownedFieldsHash(observed, fieldManager):
+		// Another client changed or removed a field that Metacontroller
+		// applied. Such a change does not change the generation.
 		return false
 	default:
 		return observed.GetGeneration() == entry.resourcegeneration
@@ -464,8 +500,8 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	cacheKeyName := lastUpdateCacheKey(h.client, op.desired)
 	method := op.updateStrategy.GetMethod(h.client.Group, h.client.Kind)
 
-	storeState := func(generation int64, resourceVersion string, uid types.UID) {
-		lastUpdatedCache.Set(cacheKeyName, method, desiredHash, generation, resourceVersion, uid)
+	storeState := func(obj *unstructured.Unstructured) {
+		lastUpdatedCache.Set(cacheKeyName, method, desiredHash, obj.GetGeneration(), obj.GetResourceVersion(), obj.GetUID(), ownedFieldsHash(obj, h.ssaOptions.FieldManager))
 		logging.Logger.Info("Cache updated", "name", cacheKeyName)
 	}
 	// storeNotApplied stores a cache entry after Metacontroller did not apply
@@ -476,7 +512,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	// different from the desired child.
 	storeNotApplied := func() {
 		applied := desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKeyName, op.observed, desiredHash)
-		lastUpdatedCache.set(cacheKeyName, method, desiredHash, op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID(), applied, false)
+		lastUpdatedCache.set(cacheKeyName, method, desiredHash, op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID(), ownedFieldsHash(op.observed, h.ssaOptions.FieldManager), applied, false)
 		logging.Logger.Info("Cache updated", "name", cacheKeyName, "applied", applied)
 	}
 
@@ -493,7 +529,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		switch {
 		case !ok:
 			logging.Logger.Info("No cache entry found for observed object", "name", cacheKeyName)
-		case lastUpdated.method == method && cacheEntryMatches(lastUpdated, op.observed, desiredHash):
+		case lastUpdated.method == method && cacheEntryMatches(lastUpdated, op.observed, desiredHash, h.ssaOptions.FieldManager):
 			// Cache is valid, no need to apply server-side apply since there are no changes detected, we can skip the update to avoid unnecessary API calls and potential conflicts
 			logging.Logger.Info("Cache hit for observed object with no changes detected", "name", cacheKeyName)
 			return nil
@@ -523,7 +559,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			}
 			switch decision {
 			case ssaRecreateKeep:
-				storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
+				storeState(op.observed)
 				return nil
 			case ssaRecreateKeepNotApplied:
 				storeNotApplied()
@@ -586,7 +622,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		return nil
 	}
 
-	storeState(patched.GetGeneration(), patched.GetResourceVersion(), patched.GetUID())
+	storeState(patched)
 	return nil
 }
 
