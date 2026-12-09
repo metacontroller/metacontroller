@@ -1,3 +1,10 @@
+## [4.22.3](https://github.com/metacontroller/metacontroller/compare/v4.22.2...v4.22.3) (2026-12-09)
+
+
+### Bug Fixes
+
+* **controller:** [#1371](https://github.com/metacontroller/metacontroller/issues/1371) - fix small problems in deleteParent ([#1377](https://github.com/metacontroller/metacontroller/issues/1377)) ([b98dc9e](https://github.com/metacontroller/metacontroller/commit/b98dc9e96fbef2a7daa0b2e5a85280fe129179dd)) — @grzesuav
+
 ## [4.22.2](https://github.com/metacontroller/metacontroller/compare/v4.22.1...v4.22.2) (2026-12-09)
 
 
