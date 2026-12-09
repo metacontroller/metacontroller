@@ -307,12 +307,6 @@ func (c *LastUpdateCache) Set(key string, hash uint64, generation int64, resourc
 	c.set(key, hash, generation, resourceVersion, uid, true)
 }
 
-// setNotApplied stores an entry for a child that Metacontroller did not
-// change to the desired child of hash.
-func (c *LastUpdateCache) setNotApplied(key string, hash uint64, generation int64, resourceVersion string, uid types.UID) {
-	c.set(key, hash, generation, resourceVersion, uid, false)
-}
-
 func (c *LastUpdateCache) set(key string, hash uint64, generation int64, resourceVersion string, uid types.UID, applied bool) {
 	if c == nil {
 		return
@@ -459,11 +453,14 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		lastUpdatedCache.Set(cacheKeyName, desiredHash, generation, resourceVersion, uid)
 		logging.Logger.Info("Cache updated", "name", cacheKeyName)
 	}
-	// storeNotApplied stores a cache entry for a child that does not have the
-	// desired child.
+	// storeNotApplied stores a cache entry after Metacontroller did not apply
+	// the desired child. If the previous entry shows that the child already
+	// has this desired child, the new entry keeps this information. A
+	// rejected dry run does not change the child.
 	storeNotApplied := func() {
-		lastUpdatedCache.setNotApplied(cacheKeyName, desiredHash, op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
-		logging.Logger.Info("Cache updated", "name", cacheKeyName, "applied", false)
+		applied := desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKeyName, op.observed, desiredHash)
+		lastUpdatedCache.set(cacheKeyName, desiredHash, op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID(), applied)
+		logging.Logger.Info("Cache updated", "name", cacheKeyName, "applied", applied)
 	}
 
 	if op.observed != nil {

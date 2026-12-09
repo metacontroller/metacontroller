@@ -777,3 +777,44 @@ func TestServerSideApply_whenRecreateAndInvalidAfterOnDelete_deletesChild(t *tes
 		t.Error("expected a delete, because the OnDelete method did not apply the desired child")
 	}
 }
+
+// Metacontroller applied the desired child. Then a temporary Forbidden
+// dry-run keeps the child. The child still has the desired child. A later
+// Invalid dry-run, for example from a mutating webhook, must keep the child.
+func TestServerSideApply_whenRecreateAndInvalidAfterAppliedAndForbidden_keepsChild(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-applied-forbidden-invalid", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	if err := applyRecreate(t, f, parent, observed, desired.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	forbidden := observed.DeepCopy()
+	forbidden.SetGeneration(2)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), errors.New("denied"))
+	}
+	if err := applyRecreate(t, f, parent, forbidden, desired.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	changed := observed.DeepCopy()
+	changed.SetGeneration(3)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, newInvalid(desired.GetName(), "field is immutable")
+	}
+	f.createErr = newAlreadyExists(desired.GetName())
+
+	err := applyRecreate(t, f, parent, changed, desired.DeepCopy())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.deleted {
+		t.Error("expected no delete, because the child still has the desired child")
+	}
+	if f.createCount != 0 {
+		t.Errorf("expected no create dry-run request, got %d", f.createCount)
+	}
+}
