@@ -2545,7 +2545,7 @@ finishes (see the example below).</p>
 <tr><td><code>finalize</code> call</td><td>Ignores <code>deleteParent</code>.</td><td>None</td></tr>
 <tr><td>The parent has <code>metadata.deletionTimestamp</code></td><td>Ignores <code>deleteParent</code>.</td><td>None</td></tr>
 <tr><td>The parent has a controller reference</td><td>Does not delete the parent. Continues the sync with the other fields of the response.</td><td><code>Warning</code> <code>ParentDeleteRefused</code></td></tr>
-<tr><td>The delete succeeds</td><td>Does not apply <code>children</code>. Does not update the parent.</td><td><code>Normal</code> <code>ParentDeleted</code></td></tr>
+<tr><td>The API server accepts the delete request</td><td>Does not apply <code>children</code>. Does not update the parent.</td><td><code>Normal</code> <code>ParentDeleted</code></td></tr>
 <tr><td>The parent changed (conflict)</td><td>Does not apply the response. Syncs the parent again after a delay that increases after each failure, or at once when the parent changes again.</td><td>None</td></tr>
 <tr><td>The parent is already gone</td><td>Does nothing.</td><td>None</td></tr>
 <tr><td>Other error, for example no RBAC permission</td><td>Does not apply the response. Tries again.</td><td><code>Warning</code> <code>SyncError</code></td></tr>
@@ -3423,7 +3423,7 @@ parent. Apply the new CRDs before you use this field.</p>
 <tr><td><code>finalize</code> call</td><td>Ignores <code>deleteParent</code>.</td><td>None</td></tr>
 <tr><td>The parent has <code>metadata.deletionTimestamp</code></td><td>Ignores <code>deleteParent</code>.</td><td>None</td></tr>
 <tr><td>The parent has a controller reference, or the resource rule does not allow the delete</td><td>Does not delete the parent. Continues the sync with the other fields of the response.</td><td><code>Warning</code> <code>ParentDeleteRefused</code></td></tr>
-<tr><td>The delete succeeds</td><td>Does not apply <code>attachments</code>. Does not update the parent.</td><td><code>Normal</code> <code>ParentDeleted</code></td></tr>
+<tr><td>The API server accepts the delete request</td><td>Does not apply <code>attachments</code>. Does not update the parent.</td><td><code>Normal</code> <code>ParentDeleted</code></td></tr>
 <tr><td>The parent changed (conflict)</td><td>Does not apply the response. Syncs the parent again after a delay that increases after each failure, or at once when the parent changes again.</td><td>None</td></tr>
 <tr><td>The parent is already gone</td><td>Does nothing.</td><td>None</td></tr>
 <tr><td>Other error, for example no RBAC permission</td><td>Does not apply the response. Tries again.</td><td><code>Warning</code> <code>SyncError</code></td></tr>
