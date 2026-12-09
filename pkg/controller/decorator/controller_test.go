@@ -199,6 +199,9 @@ func Test_decoratorController_sync(t *testing.T) {
 		// wantConflict means that the error must be ErrParentUpdateConflict
 		// and that the controller must not record a warning event.
 		wantConflict bool
+		// wantNoParentUpdate means that the sync must not send a regular
+		// update of the parent (an update without the status subresource).
+		wantNoParentUpdate bool
 	}{
 		{
 			name: "no error on successful sync",
@@ -352,6 +355,11 @@ func Test_decoratorController_sync(t *testing.T) {
 			clientsAndInformers: func() (*fake.FakeDynamicClient, *dynamicdiscovery.ResourceMap, *dynamicclientset.Clientset, *dynamicclientset.ResourceClient, map[schema.GroupVersionResource]*dynamicinformer.ResourceInformer) {
 				fakeDynamicClientFn := func(fakeDynamicClient *fake.FakeDynamicClient) {
 					fakeDynamicClient.PrependReactor("update", "*", func(action clientgotesting.Action) (handled bool, ret runtime.Object, err error) {
+						// Fail only the status update. Then the regular parent
+						// update cannot supply the expected error.
+						if action.GetSubresource() != "status" {
+							return false, nil, nil
+						}
 						return true, nil, apierrors.NewConflict(schema.GroupResource{
 							Group:    TestGroup,
 							Resource: TestResource,
@@ -375,9 +383,10 @@ func Test_decoratorController_sync(t *testing.T) {
 				finalizeHook:   NewHookExecutorStub(defaultSyncResponse),
 				logger:         logging.Logger,
 			},
-			args:         args{key: defaultTestKey},
-			wantErr:      true,
-			wantConflict: true,
+			args:               args{key: defaultTestKey},
+			wantErr:            true,
+			wantConflict:       true,
+			wantNoParentUpdate: true,
 		},
 		{
 			name: "error on update parent with unexpected api error",
@@ -438,7 +447,7 @@ func Test_decoratorController_sync(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, resources, dynClient, _, parentInformersMap := tt.clientsAndInformers()
+			fakeClient, resources, dynClient, _, parentInformersMap := tt.clientsAndInformers()
 			parentInformers := common.NewInformerMap()
 			for gvr, informer := range parentInformersMap {
 				parentInformers.Set(gvr, informer)
@@ -471,6 +480,22 @@ func Test_decoratorController_sync(t *testing.T) {
 				}
 				if !apierrors.IsConflict(err) {
 					t.Errorf("sync() error = %v, want a Conflict API error", err)
+				}
+				if tt.wantNoParentUpdate {
+					statusUpdates := 0
+					for _, action := range fakeClient.Actions() {
+						if action.GetVerb() != "update" {
+							continue
+						}
+						if action.GetSubresource() == "status" {
+							statusUpdates++
+						} else {
+							t.Errorf("sync() sent a regular parent update after the status conflict")
+						}
+					}
+					if statusUpdates == 0 {
+						t.Errorf("sync() did not send a status update of the parent")
+					}
 				}
 				if recorder, ok := tt.fields.eventRecorder.(*record.FakeRecorder); ok {
 					select {
