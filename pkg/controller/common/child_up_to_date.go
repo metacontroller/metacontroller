@@ -63,11 +63,15 @@ func ssaApplyData(desired *unstructured.Unstructured) (*unstructured.Unstructure
 //
 // With server-side apply, the child has no last-applied annotation, so a
 // 3-way merge always finds a diff. The function first looks in
-// lastUpdatedCache. It uses an entry only if the entry has liveMatch, has the
-// same method, and matches the observed child and the desired child. Such an
-// entry shows that the live child matched the same desired child, and the
-// child did not change after that. The applied field of an entry is not
-// sufficient: it can stay true after another client changed the child.
+// lastUpdatedCache. It uses an entry only if all these conditions are true:
+//   - The entry has liveMatch.
+//   - The entry has the same update method.
+//   - The entry matches the observed child and the desired child.
+//
+// Such an entry shows that the live child matched the same desired child.
+// It also shows that the child did not change after that. The applied field
+// of an entry is not sufficient. It can stay true after another client
+// changed the child.
 // If no entry is sufficient and dryRun is true, the function sends a
 // server-side apply dry-run request and compares the result with observed.
 // If dryRun is false, the function returns false and sends no request.

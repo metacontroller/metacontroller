@@ -24,6 +24,7 @@ import (
 	"metacontroller/pkg/controller/common/api"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -41,10 +42,10 @@ const updatedConditionType = "Updated"
 const rolloutRequeueDelay = 5 * time.Second
 
 // childCheckError is an error from the check that examines if a child on
-// the latest revision is updated. Usually it is an error from the API server
-// or from the transport, for example a timeout or a Conflict after a status
-// change of the child. The error does not mean that the child is not
-// updated. Thus the rollout syncs the parent again after a delay.
+// the latest revision is updated. It is an error from the API server or from
+// the transport. The error does not mean that the child is not updated. If
+// the error is temporary, the rollout syncs the parent again after a delay.
+// See isTemporaryCheckError.
 type childCheckError struct {
 	err error
 }
@@ -52,6 +53,27 @@ type childCheckError struct {
 func (e *childCheckError) Error() string { return e.err.Error() }
 
 func (e *childCheckError) Unwrap() error { return e.err }
+
+// isTemporaryCheckError returns true if a later try of the check can pass
+// without a change of the child or of the desired child. Examples are a
+// timeout, too many requests, a server error, a Conflict after a status change
+// of the child, and an error from the transport. The function returns false
+// for other errors from the API server, for example BadRequest, Forbidden, or
+// Invalid. A later try gets the same error. A change of the child or of the
+// desired child starts a new sync.
+func isTemporaryCheckError(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return true
+	}
+	switch {
+	case apierrors.IsTimeout(err), apierrors.IsServerTimeout(err), apierrors.IsTooManyRequests(err):
+		return true
+	case apierrors.IsConflict(err), apierrors.IsNotFound(err):
+		return true
+	}
+	return status.Status().Code >= 500
+}
 
 func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisions []*parentRevision, observedChildren api.ObjectMap) error {
 	// Reconcile the set of existing child claims in ControllerRevisions.
@@ -148,8 +170,10 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 				// the informer event starts the next sync. An error of the
 				// check can be temporary, and maybe no event comes. Do not
 				// return the error, because then ManageChildren does not run.
+				// Do not sync again for an error that a later try also gets,
+				// for example Forbidden from an admission webhook.
 				var checkErr *childCheckError
-				if errors.As(err, &checkErr) {
+				if errors.As(err, &checkErr) && isTemporaryCheckError(checkErr.err) {
 					pc.enqueueParentObjectAfter(latest.parent, rolloutRequeueDelay)
 				}
 				return nil

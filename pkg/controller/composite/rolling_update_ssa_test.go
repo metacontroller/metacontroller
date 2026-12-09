@@ -18,6 +18,8 @@ package composite
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -211,5 +213,59 @@ func TestSyncRollingUpdate_whenSSAMovesChild_requeuesParentAfterDelay(t *testing
 	requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutProgressing")
 	if got, ok := queue.addedAfter["rolling-ns/parent-moves-child"]; !ok || got != rolloutRequeueDelay {
 		t.Errorf("expected a requeue of the parent after %v, got %v", rolloutRequeueDelay, queue.addedAfter)
+	}
+}
+
+// Admission rejects the dry-run of the check with Forbidden. A later try gets
+// the same error, so the rollout does not sync the parent again after a delay.
+func TestSyncRollingUpdate_whenSSADryRunIsForbidden_doesNotRequeueParent(t *testing.T) {
+	pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) {
+		return nil, apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, "rolling-dry-run-forbidden-a", errors.New("denied"))
+	})
+	parent := newSSARollingTestParent("parent-dry-run-forbidden")
+	childA := newSSARollingTestChild(parent, "rolling-dry-run-forbidden-a", "new")
+	childB := newSSARollingTestChild(parent, "rolling-dry-run-forbidden-b", "new")
+	revisions := newSSARollingTestRevisions(parent, []*unstructured.Unstructured{childA, childB}, []string{childA.GetName()}, []string{childB.GetName()})
+	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{
+		newSSARollingTestObserved(parent, childA),
+		newSSARollingTestObserved(parent, newSSARollingTestChild(parent, childB.GetName(), "old")),
+	})
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutWaiting")
+	if len(queue.addedAfter) != 0 {
+		t.Errorf("expected no requeue of the parent for a Forbidden dry-run, got %v", queue.addedAfter)
+	}
+}
+
+func TestIsTemporaryCheckError(t *testing.T) {
+	gr := schema.GroupResource{Group: TestGroup, Resource: TestResource}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "transport error", err: errors.New("connection refused"), want: true},
+		{name: "server timeout", err: apierrors.NewServerTimeout(gr, "patch", 1), want: true},
+		{name: "timeout", err: apierrors.NewTimeoutError("timeout", 1), want: true},
+		{name: "too many requests", err: apierrors.NewTooManyRequests("busy", 1), want: true},
+		{name: "internal error", err: apierrors.NewInternalError(errors.New("boom")), want: true},
+		{name: "service unavailable", err: apierrors.NewServiceUnavailable("down"), want: true},
+		{name: "conflict", err: apierrors.NewConflict(gr, "child", errors.New("changed")), want: true},
+		{name: "not found", err: apierrors.NewNotFound(gr, "child"), want: true},
+		{name: "forbidden", err: apierrors.NewForbidden(gr, "child", errors.New("denied")), want: false},
+		{name: "bad request", err: apierrors.NewBadRequest("bad"), want: false},
+		{name: "invalid", err: apierrors.NewInvalid(schema.GroupKind{Group: TestGroup, Kind: "Test"}, "child", nil), want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isTemporaryCheckError(fmt.Errorf("wrapped: %w", tt.err)); got != tt.want {
+				t.Errorf("expected %v, got %v", tt.want, got)
+			}
+		})
 	}
 }
