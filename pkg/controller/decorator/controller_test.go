@@ -18,6 +18,7 @@ package decorator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
 	"metacontroller/pkg/controller/common"
@@ -195,6 +196,9 @@ func Test_decoratorController_sync(t *testing.T) {
 		fields              fields
 		args                args
 		wantErr             bool
+		// wantConflict means that the error must be ErrParentUpdateConflict
+		// and that the controller must not record a warning event.
+		wantConflict bool
 	}{
 		{
 			name: "no error on successful sync",
@@ -312,7 +316,7 @@ func Test_decoratorController_sync(t *testing.T) {
 			args: args{key: defaultTestKey},
 		},
 		{
-			name: "no error on update parent with conflict api error",
+			name: "requeue on update parent with conflict api error",
 			clientsAndInformers: func() (*fake.FakeDynamicClient, *dynamicdiscovery.ResourceMap, *dynamicclientset.Clientset, *dynamicclientset.ResourceClient, map[schema.GroupVersionResource]*dynamicinformer.ResourceInformer) {
 				fakeDynamicClientFn := func(fakeDynamicClient *fake.FakeDynamicClient) {
 					fakeDynamicClient.PrependReactor("update", "*", func(action clientgotesting.Action) (handled bool, ret runtime.Object, err error) {
@@ -339,10 +343,12 @@ func Test_decoratorController_sync(t *testing.T) {
 				finalizeHook:   NewHookExecutorStub(defaultSyncResponse),
 				logger:         logging.Logger,
 			},
-			args: args{key: defaultTestKey},
+			args:         args{key: defaultTestKey},
+			wantErr:      true,
+			wantConflict: true,
 		},
 		{
-			name: "no error on update status parent with conflict api error",
+			name: "requeue on update status parent with conflict api error",
 			clientsAndInformers: func() (*fake.FakeDynamicClient, *dynamicdiscovery.ResourceMap, *dynamicclientset.Clientset, *dynamicclientset.ResourceClient, map[schema.GroupVersionResource]*dynamicinformer.ResourceInformer) {
 				fakeDynamicClientFn := func(fakeDynamicClient *fake.FakeDynamicClient) {
 					fakeDynamicClient.PrependReactor("update", "*", func(action clientgotesting.Action) (handled bool, ret runtime.Object, err error) {
@@ -369,7 +375,9 @@ func Test_decoratorController_sync(t *testing.T) {
 				finalizeHook:   NewHookExecutorStub(defaultSyncResponse),
 				logger:         logging.Logger,
 			},
-			args: args{key: defaultTestKey},
+			args:         args{key: defaultTestKey},
+			wantErr:      true,
+			wantConflict: true,
 		},
 		{
 			name: "error on update parent with unexpected api error",
@@ -453,8 +461,24 @@ func Test_decoratorController_sync(t *testing.T) {
 				finalizeHook:    tt.fields.finalizeHook,
 				logger:          tt.fields.logger,
 			}
-			if err := c.sync(context.TODO(), tt.args.key); (err != nil) != tt.wantErr {
+			err := c.sync(context.TODO(), tt.args.key)
+			if (err != nil) != tt.wantErr {
 				t.Errorf("sync() error = %v, wantErr %v", err, tt.wantErr)
+			}
+			if tt.wantConflict {
+				if !errors.Is(err, ErrParentUpdateConflict) {
+					t.Errorf("sync() error = %v, want ErrParentUpdateConflict", err)
+				}
+				if !apierrors.IsConflict(err) {
+					t.Errorf("sync() error = %v, want a Conflict API error", err)
+				}
+				if recorder, ok := tt.fields.eventRecorder.(*record.FakeRecorder); ok {
+					select {
+					case event := <-recorder.Events:
+						t.Errorf("sync() recorded event %q, want no event", event)
+					default:
+					}
+				}
 			}
 		})
 	}
