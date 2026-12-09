@@ -292,13 +292,22 @@ type lastUpdate struct {
 	resourcegeneration int64
 	resourceversion    string
 	uid                types.UID
+	// applied is true if the child has the desired child of hash. It is
+	// false if Metacontroller stored the entry without an apply, for example
+	// after the API server rejected the dry run, or for the OnDelete method.
+	applied bool
 }
 
 type LastUpdateCache struct {
 	SyncMap[string, *lastUpdate]
 }
 
+// Set stores an entry for a child that has the desired child of hash.
 func (c *LastUpdateCache) Set(key string, hash uint64, generation int64, resourceVersion string, uid types.UID) {
+	c.set(key, hash, generation, resourceVersion, uid, true)
+}
+
+func (c *LastUpdateCache) set(key string, hash uint64, generation int64, resourceVersion string, uid types.UID, applied bool) {
 	if c == nil {
 		return
 	}
@@ -307,6 +316,7 @@ func (c *LastUpdateCache) Set(key string, hash uint64, generation int64, resourc
 		resourcegeneration: generation,
 		resourceversion:    resourceVersion,
 		uid:                uid,
+		applied:            applied,
 	})
 }
 
@@ -443,6 +453,15 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		lastUpdatedCache.Set(cacheKeyName, desiredHash, generation, resourceVersion, uid)
 		logging.Logger.Info("Cache updated", "name", cacheKeyName)
 	}
+	// storeNotApplied stores a cache entry after Metacontroller did not apply
+	// the desired child. If the previous entry shows that the child already
+	// has this desired child, the new entry keeps this information. A
+	// rejected dry run does not change the child.
+	storeNotApplied := func() {
+		applied := desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKeyName, op.observed, desiredHash)
+		lastUpdatedCache.set(cacheKeyName, desiredHash, op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID(), applied)
+		logging.Logger.Info("Cache updated", "name", cacheKeyName, "applied", applied)
+	}
 
 	if op.observed != nil {
 		if op.observed.GetDeletionTimestamp() != nil {
@@ -458,45 +477,38 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		// Check the update strategy for this child kind.
 		switch method := op.updateStrategy.GetMethod(h.client.Group, h.client.Kind); method {
 		case v1alpha1.ChildUpdateOnDelete, "":
-			defer storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
+			defer storeNotApplied()
 			return h.childUpdateOnDelete(ctx, op)
 		case v1alpha1.ChildUpdateRecreate, v1alpha1.ChildUpdateRollingRecreate:
-			// run a dry run with server-side apply to check if the update would cause any changes. If it doesn't cause any changes, we can skip the delete and recreate process
-			// which can be disruptive for some resources like Jobs and Pods. If it does cause changes, we will proceed with the delete and recreate process as before.
-			dryRunPatched, err := h.client.Namespace(op.desired.GetNamespace()).Patch(ctx, op.desired.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
-				FieldManager: h.ssaOptions.FieldManager,
-				Force:        ptr.To(true),
-				DryRun:       []string{metav1.DryRunAll},
-			})
-			if err != nil {
-				if apierrors.IsBadRequest(err) || apierrors.IsForbidden(err) {
-					logging.Logger.Error(err, "Dry run failed due to bad request or forbidden error, this likely means the desired object is invalid or would be rejected by admission controllers, skipping update to avoid potential delete of existing child", "parent", op.parent, "child", op.desired)
-					storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
-					return nil
-				}
-				logging.Logger.Error(err, "Dry run failed for server-side apply, retrying on next reconciliation loop to avoid potential delete of existing child if the error is transient", "parent", op.parent, "child", op.desired)
-				return fmt.Errorf("dry run failed for server-side apply: %w", err)
-			}
-
-			// check if the generation has changed, if it has changed, it means the object was updated after we read it, we should log that as error
-			// and retry on next reconciliation loop since it is possible that we
-			// we would recreate the object, even though we shouldn't
-			if op.observed.GetGeneration() != dryRunPatched.GetGeneration() || op.observed.GetUID() != dryRunPatched.GetUID() {
-				return fmt.Errorf("generation or UID changed during dry run for server-side apply, expected generation %d and UID %s but got generation %d and UID %s, this likely means the object was updated after we read it, retrying on next reconciliation loop to avoid unnecessary delete and recreate", op.observed.GetGeneration(), op.observed.GetUID(), dryRunPatched.GetGeneration(), dryRunPatched.GetUID())
-			}
-
-			if DeepEqual(sanitizeForSSACompare(dryRunPatched).UnstructuredContent(), sanitizeForSSACompare(op.observed).UnstructuredContent()) {
-				logging.Logger.Info("Skipping delete and recreate, no changes detected in dry run", "parent", op.parent, "child", op.desired)
-				storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
-				return nil
-			}
-
-			err = h.childUpdateRecreate(ctx, op)
+			// Dry-run requests examine if the child must change, and if the
+			// API server accepts the desired child as a new object. A delete
+			// and recreate can disturb some resources, for example Jobs and
+			// Pods.
+			unchanged := desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKeyName, op.observed, desiredHash)
+			decision, err := h.recreateDecision(ctx, op, unchanged)
 			if err != nil {
 				return err
 			}
-			lastUpdatedCache.Delete(cacheKeyName) // we delete from the cache as we are recreating the object, so the previous generation and hash will no longer be valid
-			return nil
+			switch decision {
+			case ssaRecreateKeep:
+				storeState(op.observed.GetGeneration(), op.observed.GetResourceVersion(), op.observed.GetUID())
+				return nil
+			case ssaRecreateKeepNotApplied:
+				storeNotApplied()
+				return nil
+			case ssaRecreateDelete:
+				// The UID and resourceVersion preconditions stop the delete if
+				// another client changed the child after the dry run. The next
+				// sync creates the child only from op.desired. The create dry run
+				// examined this object before the delete. See
+				// docs/src/api/apply.md.
+				if err := deleteForSSARecreate(ctx, h.client, op); err != nil {
+					return err
+				}
+				lastUpdatedCache.Delete(cacheKeyName) // we delete from the cache as we are recreating the object, so the previous generation and hash will no longer be valid
+				return nil
+			}
+			return fmt.Errorf("unknown server-side apply recreate decision %d", decision)
 
 		case v1alpha1.ChildUpdateInPlace, v1alpha1.ChildUpdateRollingInPlace:
 			// check if observed object hast last applied annotation

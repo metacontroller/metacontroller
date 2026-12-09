@@ -280,6 +280,121 @@ When enabled, Metacontroller will:
 - Allow multiple controllers to modify different fields of the same resource without conflicts.
 - Automatically merge updates to associative lists like `containers`, `volumes`, and `ports` without deleting unexpected changes.
 
+### Recreate Update Methods with Server-Side Apply
+
+With the `Recreate` and `RollingRecreate` update methods, Metacontroller does
+these steps for each child that exists:
+
+1. It sends a server-side apply dry-run request with the desired child. The
+   request is an update of the existing child. It contains the
+   `resourceVersion` of the observed child. The API server does not save the
+   result.
+2. It compares the result of the dry-run with the observed child. If they are
+   equal, Metacontroller does not change the child.
+3. If they are different, Metacontroller sends a create dry-run request with
+   the desired child of this sync. The API server first validates the object.
+   Then it runs the validating admission. After that, it examines if the
+   object exists. The old child still exists. Thus a valid desired child gets
+   an AlreadyExists error.
+4. If the create dry-run returns AlreadyExists, Metacontroller deletes the
+   child. The delete request has two preconditions: the UID and the
+   `resourceVersion` of the observed child.
+5. On the next sync, Metacontroller calls the hook again and creates the
+   child from the new desired child. Usually the hook returns the same desired
+   child. If the hook returns a different child, no dry-run examined it before
+   the delete.
+
+If the child changes after Metacontroller reads it, the API server returns a
+Conflict error for the dry-run or for the delete. Metacontroller does not
+delete the child. It tries the sync again after a delay.
+
+If the update dry-run in step 1 or the delete in step 4 returns a NotFound
+error, Metacontroller tries the sync again after a delay. The child can be
+deleted, or the API server does not serve the API version of the child for a
+short time. If the child is deleted, the next sync creates it.
+
+The API server can reject the update dry-run with an Invalid error. For
+example, the desired child changes an immutable field, such as the spec of a
+Pod. An update cannot make this change, but a new child can. An Invalid error
+can also come from a desired child that is not valid. Thus Metacontroller
+sends the create dry-run of step 3. If the desired child is valid as a new
+object, Metacontroller deletes the child (step 4) and creates it again
+(step 5).
+
+Metacontroller does not send the create dry-run for an Invalid error if the
+desired child did not change since Metacontroller created or applied the
+child. Then the hook did not change an immutable field. A desired child that
+the API server rejected, or that the `OnDelete` method did not apply, does not
+count. The Invalid error
+can come from a mutating admission webhook (see below). Metacontroller keeps
+the child. It does not try again until the desired child changes, or until the
+generation of the child changes. Metacontroller keeps the last desired child
+in memory only. After a restart, Metacontroller does not know the last
+desired child. Then an Invalid error causes the create dry-run of step 3, and
+Metacontroller can recreate the child one time.
+
+This rule has a limit. Metacontroller cannot tell an Invalid error from a
+webhook apart from an Invalid error that another client caused after the
+create. Some fields of a Pod can change in only one direction. For example,
+a client can lower `activeDeadlineSeconds`, but not raise it. If another
+client lowers this field, the update dry-run cannot set the value of the hook
+again. The desired child did not change, so Metacontroller keeps the child
+with the lower value. Without this rule, Metacontroller also keeps such a
+child, but each sync gives an error. Issue
+[#1376](https://github.com/metacontroller/metacontroller/issues/1376) tracks
+a better rule.
+
+If the create dry-run in step 3 returns an Invalid, BadRequest, or Forbidden
+error, Metacontroller does not delete the child. It logs the error and tries
+the sync again after a delay. The old child stays until the hook returns a
+valid child. Other errors from the create dry-run also keep the child.
+The old child exists during the create dry-run, so the create dry-run can
+exceed a full `ResourceQuota`. Usually the delete gives the quota back. Thus
+for a Forbidden error from the `ResourceQuota` admission plugin about an
+exceeded quota, Metacontroller deletes the child. Metacontroller does not
+calculate the quota. If the desired child uses a different quota than the old
+child, the delete does not give quota back. An example is a Pod that moves to
+a different priority class. Then the create after the delete fails, and the
+child stays deleted until the quota has space.
+
+If the API server rejects the update dry-run with a BadRequest or Forbidden
+error, Metacontroller does not delete the child. It logs the error. An
+admission webhook can return such an error. Metacontroller does not try again
+until the desired child changes, or until the generation of the child changes.
+For a child kind with a generation, a change to only the labels, annotations,
+or status of the child does not cause a new try. Some kinds have no
+generation, for example a ConfigMap. For these kinds, each change of the
+child causes a new try. A new UID of the child or a restart of Metacontroller
+also causes a new try.
+
+The new child contains only the fields of the desired child. It does not keep
+the fields that other field managers set on the old child. The update dry-run
+in step 1 merges these fields into the result. Thus the update dry-run can
+pass when the desired child alone is not valid. The create dry-run in step 3 sends
+only the desired child. Thus it finds a missing required field before the
+delete. Make sure that your hook returns a complete, valid child for these
+update methods.
+
+Be careful with a mutating admission webhook that changes a child only on
+create, for example a sidecar injector. The API server records the managed
+fields before the webhook runs. Thus a field that the webhook adds has no
+field manager, and the update dry-run keeps it. But if the webhook changes the
+value of a field that the desired child also sets, the field manager of
+Metacontroller owns this field. Then the update dry-run sets the field back to
+the desired value:
+
+- If the field is mutable, the result is different from the observed child.
+  Metacontroller deletes the child, and the webhook changes the new child
+  again. This can occur again each time the generation of the child changes.
+- If the field is immutable, the API server returns Invalid. Metacontroller
+  keeps the child if the desired child did not change since the last apply.
+  After a restart, Metacontroller can recreate the child one time.
+
+Do not set a field in the desired child if a webhook changes this field on
+create. Issue
+[#1376](https://github.com/metacontroller/metacontroller/issues/1376) tracks
+this risk.
+
 ### Example of Server-Side Apply
 
 Instead of performing a full replacement, SSA updates only the fields specified:

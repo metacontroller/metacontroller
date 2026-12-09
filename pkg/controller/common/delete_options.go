@@ -47,6 +47,17 @@ func childDeleteOptions(uid types.UID, gracePeriodSeconds *int64) metav1.DeleteO
 	}
 }
 
+// ssaRecreateDeleteOptions returns the options for the delete of a child for a
+// server-side apply recreate. It adds the resourceVersion precondition to the
+// options of childDeleteOptions. If another client changes the child after the
+// dry run, the API server returns a Conflict error and does not delete it.
+func ssaRecreateDeleteOptions(obj *unstructured.Unstructured) metav1.DeleteOptions {
+	options := childDeleteOptions(obj.GetUID(), nil)
+	resourceVersion := obj.GetResourceVersion()
+	options.Preconditions.ResourceVersion = &resourceVersion
+	return options
+}
+
 // shortenDeleteOptions returns the options for a second delete of a child that
 // is pending deletion. The second delete makes the grace period shorter.
 // It returns false if the grace period is nil, or if it is not shorter than

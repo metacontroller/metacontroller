@@ -35,6 +35,7 @@ import (
 	. "metacontroller/pkg/internal/testutils/dynamic/discovery"
 	. "metacontroller/pkg/internal/testutils/hooks"
 	"metacontroller/pkg/logging"
+	"strings"
 	"testing"
 	"time"
 
@@ -424,5 +425,68 @@ func Test_parentController_matchesParent(t *testing.T) {
 				t.Errorf("matchesParent() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// The sync cannot reconcile a child, and the parent status update returns a
+// Conflict error. Before the fix, sync returned nil. Then the work queue did
+// not try the sync again, and the child error was lost.
+func Test_parentController_sync_whenChildErrorAndParentConflict_returnsChildError(t *testing.T) {
+	// statusConflicts counts the parent status updates that return Conflict.
+	// The test must reach this branch, not the normal exit of sync.
+	statusConflicts := 0
+	_, _, dynClient, parentClient, parentInformer := newDefaultControllerClientsAndInformers(func(fakeDynamicClient *fake.FakeDynamicClient) {
+		fakeDynamicClient.PrependReactor("update", TestResource, func(action clientgotesting.Action) (handled bool, ret runtime.Object, err error) {
+			// The test resource has no status subresource, so the status
+			// write is an update of the parent object.
+			update, ok := action.(clientgotesting.UpdateAction)
+			if !ok {
+				return false, nil, nil
+			}
+			if obj, ok := update.GetObject().(*unstructured.Unstructured); !ok || obj.GetName() != TestName {
+				return false, nil, nil
+			}
+			statusConflicts++
+			return true, nil, apierrors.NewConflict(schema.GroupResource{
+				Group:    TestGroup,
+				Resource: TestResource,
+			}, TestName, nil)
+		})
+	}, true)
+	t.Cleanup(parentInformer.Close)
+	queue := NewDefaultWorkQueue()
+	t.Cleanup(queue.ShutDown)
+	// The resource map does not know this kind, so ManageChildren returns an
+	// error for this child.
+	child := &unstructured.Unstructured{}
+	child.SetAPIVersion("unknown.example.com/v1")
+	child.SetKind("Unknown")
+	child.SetName("child")
+	syncResponse := &composite.CompositeHookResponse{Children: []*unstructured.Unstructured{child}}
+	pc := &parentController{
+		cc:             newDefaultCompositeController(),
+		parentResource: &DefaultApiResource,
+		dynClient:      dynClient,
+		parentClient:   parentClient,
+		parentInformer: parentInformer,
+		doneCh:         NewCh(),
+		queue:          queue,
+		childInformers: common.NewInformerMap(),
+		numWorkers:     1,
+		eventRecorder:  NewFakeRecorder(),
+		finalizer:      DefaultFinalizerManager,
+		customize:      defaultCustomizeManager(),
+		syncHook:       NewHookExecutorStub(syncResponse),
+		finalizeHook:   NewHookExecutorStub(syncResponse),
+		logger:         logging.Logger,
+	}
+
+	err := pc.sync(context.TODO(), defaultTestKey)
+
+	if err == nil || !strings.Contains(err.Error(), "can't reconcile children") {
+		t.Fatalf("expected the child error, got %v", err)
+	}
+	if statusConflicts == 0 {
+		t.Error("expected a parent status update that returns Conflict")
 	}
 }

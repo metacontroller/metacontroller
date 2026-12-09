@@ -711,7 +711,10 @@ func (pc *parentController) syncParentObject(ctx context.Context, parent *unstru
 		} else if apierrors.IsConflict(err) {
 			// it is possible that the object was modified after this sync was started, ignore conflict since we will reconcile again
 			pc.logger.V(4).Info("Parent ignoring update due to outdated resourceVersion", "parent_kind", pc.parentResource.Kind, "object", klog.KRef(parent.GetNamespace(), parent.GetName()))
-			return nil
+			// Return the child error, if there is one. An informer can filter
+			// the event of the parent change, for example a status change.
+			// Then only the error makes the work queue try the sync again.
+			return manageErr
 		}
 		return fmt.Errorf("can't update status for %v %v/%v: %w", pc.parentResource.Kind, parent.GetNamespace(), parent.GetName(), err)
 	}
