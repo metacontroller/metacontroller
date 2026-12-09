@@ -329,6 +329,17 @@ in memory only. After a restart, Metacontroller does not know the last
 desired child. Then an Invalid error causes the create dry-run of step 3, and
 Metacontroller can recreate the child one time.
 
+This rule has a limit. Metacontroller cannot tell an Invalid error from a
+webhook apart from an Invalid error that another client caused after the
+create. Some fields of a Pod can change in only one direction. For example,
+a client can lower `activeDeadlineSeconds`, but not raise it. If another
+client lowers this field, the update dry-run cannot set the value of the hook
+again. The desired child did not change, so Metacontroller keeps the child
+with the lower value. Without this rule, Metacontroller also keeps such a
+child, but each sync gives an error. Issue
+[#1376](https://github.com/metacontroller/metacontroller/issues/1376) tracks
+a better rule.
+
 If the create dry-run in step 3 returns an Invalid, BadRequest, or Forbidden
 error, Metacontroller does not delete the child. It logs the error and tries
 the sync again after a delay. The old child stays until the hook returns a

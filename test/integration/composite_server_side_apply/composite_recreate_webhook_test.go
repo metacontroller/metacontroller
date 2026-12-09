@@ -213,8 +213,14 @@ func runRecreateWebhookCase(t *testing.T, c recreateWebhookCase) {
 		DryRun:       []string{metav1.DryRunAll},
 	})
 	t.Logf("forced server-side apply dry-run: %v (reason %q)", dryRunErr, apierrors.ReasonForError(dryRunErr))
-	if got := apierrors.IsInvalid(dryRunErr); got != c.wantDryRunInvalid {
-		t.Fatalf("dry-run Invalid = %t, want %t: %v", got, c.wantDryRunInvalid, dryRunErr)
+	// Without an expected Invalid error, the dry-run must pass. Metacontroller
+	// also keeps the child for other errors, for example Forbidden, so the UID
+	// check below cannot find such an error.
+	if c.wantDryRunInvalid && !apierrors.IsInvalid(dryRunErr) {
+		t.Fatalf("expected an Invalid dry-run error, got %v", dryRunErr)
+	}
+	if !c.wantDryRunInvalid && dryRunErr != nil {
+		t.Fatalf("expected no dry-run error, got %v", dryRunErr)
 	}
 
 	// The desired Pod does not change, so the Pod must stay after each change

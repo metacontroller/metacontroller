@@ -113,7 +113,9 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 	case apierrors.IsInvalid(err) && desiredUnchanged:
 		// An immutable field cannot change after the create. The desired
 		// child did not change since the last apply. Thus the hook did not
-		// request this change.
+		// request this change. Limit: another client can cause the Invalid
+		// error, for example if it lowers activeDeadlineSeconds of a Pod.
+		// Then the child keeps the value of that client. See issue 1376.
 		logging.Logger.Info("Dry run rejected the update for server-side apply, but the desired child did not change since the last apply, keeping the child", "parent", op.parent, "child", op.desired, "reason", err.Error())
 		return ssaRecreateKeep, nil
 	case apierrors.IsInvalid(err):
