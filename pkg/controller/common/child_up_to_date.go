@@ -120,8 +120,10 @@ func ChildIsUpToDate(
 		// Forbidden dry-run. Such an entry stops ServerSideApply.Apply until
 		// the child or the desired child changes. Now the API server accepts
 		// the dry-run, for example after a change of the admission policy.
-		// Remove the entry, so that Apply examines the child again.
-		lastUpdatedCache.Delete(cacheKey)
+		// Make the entry not match, so that Apply examines the child
+		// again. Keep applied, the UID, and the hash. The rule of issue
+		// 1376 uses them if a later dry-run returns Invalid.
+		lastUpdatedCache.set(cacheKey, entry.method, entry.hash, noMatchGeneration, "", entry.uid, entry.applied, false)
 	}
 	if apierrors.IsInvalid(err) && isRecreateMethod(method) && desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash) {
 		// ServerSideApply.Apply keeps such a child for the Recreate
@@ -132,6 +134,11 @@ func ChildIsUpToDate(
 	}
 	return equal, err
 }
+
+// noMatchGeneration is a generation that no child has. A cache entry with
+// this generation and an empty resourceVersion does not match a child. See
+// cacheEntryMatches.
+const noMatchGeneration = -1
 
 // isRecreateMethod returns true for the update methods that delete and
 // create a child to update it.

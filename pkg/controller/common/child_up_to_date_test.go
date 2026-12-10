@@ -567,7 +567,62 @@ func TestChildIsUpToDate_whenSSADryRunSucceedsAfterRejection_removesCacheEntry(t
 	if upToDate {
 		t.Error("expected the child to be not up to date")
 	}
-	if _, ok := lastUpdatedCache.Load(key); ok {
-		t.Error("expected no cache entry after the dry-run succeeded with a diff")
+	entry, ok := lastUpdatedCache.Load(key)
+	if ok && cacheEntryMatches(entry, observed, mustSSAHash(t, parent, desired)) {
+		t.Error("expected no matching cache entry after the dry-run succeeded with a diff")
+	}
+}
+
+// Metacontroller applied the desired child. Then another client changed the
+// child, and admission rejected the dry-run with Forbidden. The entry keeps
+// applied. Then the dry-run of the rollout check succeeds with a diff. The
+// check must keep applied, the UID, and the hash for the rule of issue 1376.
+func TestChildIsUpToDate_whenSSADryRunSucceedsAfterRejection_keepsApplied(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-allowed-keeps-applied", "value")
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 1), nil }
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strategy := childUpdateRollingRecreateStrategy{}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: strategy,
+		parent:         parent,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed := newObservedChild(parent, newDesiredChild("child-allowed-keeps-applied", "changed"), 2)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), errors.New("denied"))
+	}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: strategy,
+		parent:         parent,
+		observed:       changed,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 3), nil }
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingRecreate, parent, changed, desired, true)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upToDate {
+		t.Error("expected the changed child to be not up to date")
+	}
+	key := lastUpdateCacheKey(f.client, desired)
+	hash := mustSSAHash(t, parent, desired)
+	if entry, ok := lastUpdatedCache.Load(key); ok && cacheEntryMatches(entry, changed, hash) {
+		t.Error("expected no matching cache entry after the dry-run succeeded with a diff")
+	}
+	if !desiredUnchangedSinceLastApply(lastUpdatedCache, key, changed, hash) {
+		t.Error("expected the entry to keep applied for the rule of issue 1376")
 	}
 }
