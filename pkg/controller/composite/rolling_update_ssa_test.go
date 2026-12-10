@@ -25,6 +25,7 @@ import (
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
 	"metacontroller/pkg/controller/common"
+	"metacontroller/pkg/controller/common/api"
 	commonv1 "metacontroller/pkg/controller/common/api/v1"
 	commonv2 "metacontroller/pkg/controller/common/api/v2"
 	v1 "metacontroller/pkg/controller/composite/api/v1"
@@ -71,6 +72,7 @@ func newSSARollingTestController(t *testing.T, patchResult func() (runtime.Objec
 		parentClient:   parentClient,
 		parentInformer: parentInformer,
 		queue:          queue,
+		rolloutBackoff: newRolloutBackoff(),
 		ssaOptions: &common.ApplyOptions{
 			Strategy:     common.ApplyStrategyServerSideApply,
 			FieldManager: "metacontroller",
@@ -300,5 +302,49 @@ func TestIsTemporaryCheckError(t *testing.T) {
 				t.Errorf("expected %v, got %v", tt.want, got)
 			}
 		})
+	}
+}
+
+// A temporary error of the check can stay for a long time, for example if an
+// admission webhook is not available. The delay of the requeue doubles after
+// each error. A sync with no check error resets the delay.
+func TestSyncRollingUpdate_whenSSADryRunFailsAgain_increasesRequeueDelay(t *testing.T) {
+	failing := true
+	parent := newSSARollingTestParent("parent-dry-run-fails-again")
+	childA := newSSARollingTestChild(parent, "rolling-dry-run-fails-again-a", "new")
+	childB := newSSARollingTestChild(parent, "rolling-dry-run-fails-again-b", "new")
+	pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) {
+		if failing {
+			return nil, apierrors.NewInternalError(errors.New("failed calling webhook"))
+		}
+		return newSSARollingTestObserved(parent, childA), nil
+	})
+	newState := func() ([]*parentRevision, api.ObjectMap) {
+		revisions := newSSARollingTestRevisions(parent, []*unstructured.Unstructured{childA, childB}, []string{childA.GetName()}, []string{childB.GetName()})
+		observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{
+			newSSARollingTestObserved(parent, childA),
+			newSSARollingTestObserved(parent, newSSARollingTestChild(parent, childB.GetName(), "old")),
+		})
+		return revisions, observed
+	}
+	key := "rolling-ns/parent-dry-run-fails-again"
+
+	for _, want := range []time.Duration{rolloutRequeueDelay, 2 * rolloutRequeueDelay, 4 * rolloutRequeueDelay} {
+		revisions, observed := newState()
+		if err := pc.syncRollingUpdate(context.Background(), revisions, observed); err != nil {
+			t.Fatal(err)
+		}
+		if got := queue.addedAfter[key]; got != want {
+			t.Errorf("expected a requeue of the parent after %v, got %v", want, got)
+		}
+	}
+
+	failing = false
+	revisions, observed := newState()
+	if err := pc.syncRollingUpdate(context.Background(), revisions, observed); err != nil {
+		t.Fatal(err)
+	}
+	if got := pc.rolloutBackoff.NumRequeues(key); got != 0 {
+		t.Errorf("expected the backoff to reset after a sync with no check error, got %d errors", got)
 	}
 }

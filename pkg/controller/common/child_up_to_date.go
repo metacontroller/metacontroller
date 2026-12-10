@@ -71,9 +71,9 @@ func ssaApplyData(desired *unstructured.Unstructured) (*unstructured.Unstructure
 //
 // Such an entry shows that the live child matched the same desired child.
 // It also shows that the child did not change after that. The applied field
-// of an entry is not sufficient. It can stay true after another client
+// of an entry alone is not enough. It can stay true after another client
 // changed the child.
-// If no entry is sufficient and dryRun is true, the function sends a
+// If no entry is enough and dryRun is true, the function sends a
 // server-side apply dry-run request and compares the result with observed.
 // If dryRun is false, the function returns false and sends no request.
 //
@@ -115,17 +115,19 @@ func ChildIsUpToDate(
 	}
 
 	equal, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
-	if err == nil && !equal && ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash) {
+	keep := apierrors.IsInvalid(err) && isRecreateMethod(method) && desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash)
+	if ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash) && dryRunNeedsApply(method, equal, err, keep) {
 		// The entry is from a sync that did not apply, for example after a
 		// Forbidden dry-run. Such an entry stops ServerSideApply.Apply until
-		// the child or the desired child changes. Now the API server accepts
-		// the dry-run, for example after a change of the admission policy.
-		// Make the entry not match, so that Apply examines the child
-		// again. Keep applied, the UID, and the hash. The rule of issue
-		// 1376 uses them if a later dry-run returns Invalid.
+		// the child or the desired child changes. Now the dry-run gives a
+		// result that Apply acts on, for example after a change of the
+		// admission policy. Make the entry not match, so that Apply
+		// examines the child again. Keep applied, the UID, and the hash.
+		// The rule of issue 1376 uses them if a later dry-run returns
+		// Invalid.
 		lastUpdatedCache.set(cacheKey, entry.method, entry.hash, noMatchGeneration, "", entry.uid, entry.applied, false)
 	}
-	if apierrors.IsInvalid(err) && isRecreateMethod(method) && desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash) {
+	if keep {
 		// ServerSideApply.Apply keeps such a child for the Recreate
 		// methods. See recreateDecision and issue 1376. The rollout check
 		// must make the same decision. Else the rollout waits for a child
@@ -139,6 +141,17 @@ func ChildIsUpToDate(
 // this generation and an empty resourceVersion does not match a child. See
 // cacheEntryMatches.
 const noMatchGeneration = -1
+
+// dryRunNeedsApply returns true if ServerSideApply.Apply changes the child
+// after this result of the dry-run. The dry-run succeeded with a diff, or it
+// returned Invalid for a Recreate method and Apply does not keep the child.
+// Then Apply recreates the child.
+func dryRunNeedsApply(method v1alpha1.ChildUpdateMethod, equal bool, err error, keep bool) bool {
+	if err == nil {
+		return !equal
+	}
+	return apierrors.IsInvalid(err) && isRecreateMethod(method) && !keep
+}
 
 // isRecreateMethod returns true for the update methods that delete and
 // create a child to update it.

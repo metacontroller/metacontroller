@@ -83,6 +83,9 @@ type parentController struct {
 	doneCh   chan struct{}
 	stopOnce sync.Once
 	queue    workqueue.TypedRateLimitingInterface[string]
+	// rolloutBackoff gives the delay of the requeue after a temporary error of
+	// the rollout check. See syncRollingUpdate.
+	rolloutBackoff workqueue.TypedRateLimiter[string]
 
 	updateStrategy updateStrategyMap
 	childInformers *common.InformerMap
@@ -208,9 +211,10 @@ func newParentController(
 				Name: common.CompositeController.String() + "-" + cc.Name,
 			},
 		),
-		numWorkers:    numWorkers,
-		ssaOptions:    ssaOptions,
-		eventRecorder: eventRecorder,
+		rolloutBackoff: newRolloutBackoff(),
+		numWorkers:     numWorkers,
+		ssaOptions:     ssaOptions,
+		eventRecorder:  eventRecorder,
 		finalizer: finalizer.NewManager(
 			parentFinalizerName(cc.Name),
 			cc.Spec.Hooks.Finalize != nil,

@@ -26,6 +26,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/util/workqueue"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -45,8 +46,27 @@ const rolloutRequeueDelay = 5 * time.Second
 // parent again after a check error that is not temporary. A later try can get
 // the same error. But the live apply can succeed, for example if a webhook
 // rejects only dry-run requests. Then the next sync finds the child in the
-// cache. The long delay prevents many requests that get the same error.
+// cache. The long delay prevents many requests that get the same error. It is
+// also the maximum delay after a temporary error.
 const rolloutCheckErrorRequeueDelay = time.Minute
+
+// newRolloutBackoff returns the backoff for temporary errors of the rollout
+// check. The first delay is rolloutRequeueDelay. Each error of the same parent
+// doubles the delay, to a maximum of rolloutCheckErrorRequeueDelay. A
+// temporary error can stay for a long time, for example if an admission
+// webhook is not available.
+func newRolloutBackoff() workqueue.TypedRateLimiter[string] {
+	return workqueue.NewTypedItemExponentialFailureRateLimiter[string](rolloutRequeueDelay, rolloutCheckErrorRequeueDelay)
+}
+
+// rolloutCheckErrorDelay returns the delay of the requeue after the check
+// error err for the parent with key.
+func (pc *parentController) rolloutCheckErrorDelay(key string, err error) time.Duration {
+	if !isTemporaryCheckError(err) || pc.rolloutBackoff == nil {
+		return rolloutCheckErrorRequeueDelay
+	}
+	return pc.rolloutBackoff.When(key)
+}
 
 // childCheckError is an error from the check that examines if a child on
 // the latest revision is updated. It is an error from the API server or from
@@ -82,6 +102,16 @@ func isTemporaryCheckError(err error) bool {
 }
 
 func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisions []*parentRevision, observedChildren api.ObjectMap) error {
+	// Reset the backoff of the rollout check if the check has no error in
+	// this sync.
+	checkFailed := false
+	parentKey, keyErr := common.KeyFunc(parentRevisions[0].parent)
+	defer func() {
+		if !checkFailed && keyErr == nil && pc.rolloutBackoff != nil {
+			pc.rolloutBackoff.Forget(parentKey)
+		}
+	}()
+
 	// Reconcile the set of existing child claims in ControllerRevisions.
 	claimed := pc.syncRevisionClaims(parentRevisions)
 
@@ -177,14 +207,12 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 				// check can be temporary, and maybe no event comes. Do not
 				// return the error, because then ManageChildren does not run.
 				// For an error that a later try can also get, for example
-				// Forbidden from an admission webhook, use a long delay.
+				// Forbidden from an admission webhook, use a long delay. For
+				// a temporary error, the delay increases after each error.
 				var checkErr *childCheckError
 				if errors.As(err, &checkErr) {
-					delay := rolloutCheckErrorRequeueDelay
-					if isTemporaryCheckError(checkErr.err) {
-						delay = rolloutRequeueDelay
-					}
-					pc.enqueueParentObjectAfter(latest.parent, delay)
+					checkFailed = true
+					pc.enqueueParentObjectAfter(latest.parent, pc.rolloutCheckErrorDelay(parentKey, checkErr.err))
 				}
 				return nil
 			}
@@ -201,8 +229,8 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 			// sends no dry-run. Then Apply does not change the child, and the
 			// ControllerRevision update does not start a sync. A status change
 			// of the parent also does not start a sync if the controller sets
-			// ignoreStatusChanges. Thus sync the
-			// parent again after a delay. A dry-run for each candidate child
+			// ignoreStatusChanges. Thus sync the parent again after a delay.
+			// A dry-run for each candidate child
 			// can find such a child before the move. But it sends more
 			// requests on each sync while the rollout waits, and a requeue
 			// also covers other cases where Apply changes nothing.

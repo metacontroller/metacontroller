@@ -366,8 +366,11 @@ or status of the child does not cause a new try. Some kinds have no
 generation, for example a ConfigMap. For these kinds, each change of the
 child causes a new try. A new UID of the child or a restart of Metacontroller
 also causes a new try. In a rolling update, the rollout check sends its own
-dry-run. If this dry-run succeeds and shows a change, for example after a
-change of the admission policy, the next sync also causes a new try.
+dry-run. The check runs for a child on the latest revision while the rollout
+waits to move another child. Assume that this dry-run succeeds and shows a
+change, or returns an Invalid error that causes a recreate. This can occur
+after a change of the admission policy. Then the same sync also causes a new
+try.
 
 The new child contains only the fields of the desired child. It does not keep
 the fields that other field managers set on the old child. The update dry-run

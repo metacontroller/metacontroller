@@ -531,8 +531,8 @@ func TestChildIsUpToDate_whenSSADryRunIsInvalidAndMethodIsInPlace_returnsError(t
 // Apply did not apply the desired child, because admission rejected the
 // dry-run with Forbidden. The entry stops Apply. Then the admission policy
 // changes, and the dry-run of the rollout check succeeds with a diff. The
-// check removes the entry, so that Apply examines the child again.
-func TestChildIsUpToDate_whenSSADryRunSucceedsAfterRejection_removesCacheEntry(t *testing.T) {
+// check makes the entry not match, so that Apply examines the child again.
+func TestChildIsUpToDate_whenSSADryRunSucceedsAfterRejection_makesCacheEntryNotMatch(t *testing.T) {
 	f := newSSATestFixture(t)
 	parent := newTestParent()
 	desired := newDesiredChild("child-allowed-after-rejection", "new")
@@ -624,5 +624,54 @@ func TestChildIsUpToDate_whenSSADryRunSucceedsAfterRejection_keepsApplied(t *tes
 	}
 	if !desiredUnchangedSinceLastApply(lastUpdatedCache, key, changed, hash) {
 		t.Error("expected the entry to keep applied for the rule of issue 1376")
+	}
+}
+
+// Admission rejected the dry-run with Forbidden, and Metacontroller never
+// applied this desired child. Then the cause of the rejection goes away, and
+// the dry-run returns Invalid, for example for an immutable field. Apply
+// recreates such a child. The rollout check makes the entry not match, so
+// that Apply examines the child again and sends a request.
+func TestChildIsUpToDate_whenSSADryRunIsInvalidAfterRejection_makesCacheEntryNotMatch(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-invalid-after-rejection", "new")
+	observed := newObservedChild(parent, newDesiredChild("child-invalid-after-rejection", "old"), 1)
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := func() *ApplyOperation {
+		return &ApplyOperation{
+			updateStrategy: childUpdateRollingRecreateStrategy{},
+			parent:         parent,
+			observed:       observed,
+			desired:        desired.DeepCopy(),
+		}
+	}
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), errors.New("denied"))
+	}
+	if err := applier.Apply(context.Background(), op()); err != nil {
+		t.Fatal(err)
+	}
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, newInvalid(desired.GetName(), "field is immutable")
+	}
+
+	_, err = ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingRecreate, parent, observed, desired, true)
+
+	if !apierrors.IsInvalid(err) {
+		t.Fatalf("expected an Invalid error, got %v", err)
+	}
+	key := lastUpdateCacheKey(f.client, desired)
+	if entry, ok := lastUpdatedCache.Load(key); ok && cacheEntryMatches(entry, observed, mustSSAHash(t, parent, desired)) {
+		t.Error("expected no matching cache entry after the Invalid dry-run")
+	}
+	dryRunsBefore := f.dryRunCount
+	_ = applier.Apply(context.Background(), op())
+	if f.dryRunCount == dryRunsBefore {
+		t.Error("expected Apply to send a dry-run request")
 	}
 }
