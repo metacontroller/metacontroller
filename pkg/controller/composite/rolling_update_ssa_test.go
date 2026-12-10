@@ -36,11 +36,13 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic/fake"
 	clientgotesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 )
 
@@ -346,5 +348,22 @@ func TestSyncRollingUpdate_whenSSADryRunFailsAgain_increasesRequeueDelay(t *test
 	}
 	if got := pc.rolloutBackoff.NumRequeues(key); got != 0 {
 		t.Errorf("expected the backoff to reset after a sync with no check error, got %d errors", got)
+	}
+}
+
+// The informer reports the delete of a parent after a temporary check error.
+// The controller removes the backoff state of the parent, so that the state
+// does not stay in memory.
+func TestDeleteParentObject_whenRolloutBackoffHasParent_forgetsParent(t *testing.T) {
+	pc, _ := newSSARollingTestController(t, func() (runtime.Object, error) { return nil, nil })
+	pc.parentSelector = labels.Everything()
+	parent := newSSARollingTestParent("parent-deleted-with-backoff")
+	key := "rolling-ns/parent-deleted-with-backoff"
+	pc.rolloutBackoff.When(key)
+
+	pc.deleteParentObject(cache.DeletedFinalStateUnknown{Key: key, Obj: parent})
+
+	if got := pc.rolloutBackoff.NumRequeues(key); got != 0 {
+		t.Errorf("expected no backoff state for the deleted parent, got %d errors", got)
 	}
 }
