@@ -54,8 +54,10 @@ integration-test: test-setup
 	gotestsum -- -coverpkg="${COVER_PKGS}" -coverprofile=hack/tmp/integration-test-coverage.out ./... -timeout 5m -parallel 1
 
 # Run the Chainsaw e2e tests in examples/ against the current kubectl context.
+# Chainsaw does not create the report directory, so create it first.
 .PHONY: e2e-chainsaw
 e2e-chainsaw:
+	mkdir -p "$(CHAINSAW_REPORT_PATH)"
 	cd ./examples && chainsaw test --config .chainsaw.yaml \
 		--report-path "$(CHAINSAW_REPORT_PATH)" \
 		--test-dir $(subst $(space),$(comma),$(CHAINSAW_TESTS))

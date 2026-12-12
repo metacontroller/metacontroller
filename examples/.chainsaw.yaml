@@ -1,5 +1,5 @@
 # Chainsaw configuration for the example e2e tests.
-# Run from the examples directory: chainsaw test bluegreen catset
+# Run the tests with `make e2e-chainsaw` from the repository root.
 apiVersion: chainsaw.kyverno.io/v1alpha2
 kind: Configuration
 metadata:
@@ -13,7 +13,7 @@ spec:
     error: 1m
     exec: 1m
   execution:
-    # All examples share one Metacontroller instance; run them one at a time.
+    # All examples share one Metacontroller instance. Run them one at a time.
     parallel: 1
   report:
     format: JUNIT-TEST

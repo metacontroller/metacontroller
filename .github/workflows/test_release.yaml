@@ -156,13 +156,15 @@ jobs:
           kubectl get pods -n metacontroller
 
       - name: Run e2e tests
+        id: e2e
         timeout-minutes: 30
         run: |
           cd examples
           ./test.sh
       # Proof of concept: the same examples as Chainsaw tests. See examples/.chainsaw.yaml.
       - name: Run Chainsaw e2e tests
-        if: ${{ !cancelled() }}
+        # Run also when test.sh fails, but not when the cluster setup fails.
+        if: ${{ !cancelled() && steps.e2e.outcome != 'skipped' }}
         timeout-minutes: 20
         run: make e2e-chainsaw CHAINSAW_REPORT_PATH="${RUNNER_TEMP}/chainsaw"
       - name: Archive production artifacts

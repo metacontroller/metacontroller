@@ -44,8 +44,8 @@ CI runs this for each entry in `.github/config/kind-matrix-config.json`.
 
 ### Chainsaw (proof of concept)
 `bluegreen/` and `catset/` also have a [Chainsaw](https://kyverno.github.io/chainsaw/)
-test (`chainsaw-test.yaml`). Chainsaw is a declarative e2e test tool. `mise install`
-installs it. The shared configuration is `examples/.chainsaw.yaml`.
+test (`chainsaw-test.yaml`). Chainsaw is a tool for end-to-end (e2e) tests. You
+write each test as YAML. `mise install` installs it. The shared configuration is `examples/.chainsaw.yaml`.
 
 ```bash
 make e2e-chainsaw                        # all tests in CHAINSAW_TESTS
