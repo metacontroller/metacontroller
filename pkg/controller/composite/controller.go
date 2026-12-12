@@ -312,13 +312,13 @@ func (pc *parentController) Start() {
 		defer close(pc.doneCh)
 		defer utilruntime.HandleCrash()
 
-		pc.logger.Info("Starting CompositeController", "controller", pc.cc)
+		pc.logger.Info("Starting CompositeController", "controller", logging.Ref(pc.cc))
 		pc.eventRecorder.Eventf(pc.cc, v1.EventTypeNormal, events.ReasonStarting, "Starting controller: %s", pc.cc.Name)
-		defer logging.Logger.Info("Shutting down CompositeController", "controller", pc.cc)
+		defer logging.Logger.Info("Shutting down CompositeController", "controller", logging.Ref(pc.cc))
 		defer pc.eventRecorder.Eventf(pc.cc, v1.EventTypeNormal, events.ReasonStopping, "Stopping controller: %s", pc.cc.Name)
 
 		// Wait for dynamic client and all informers.
-		pc.logger.Info("Waiting for CompositeController caches to sync", "controller", pc.cc)
+		pc.logger.Info("Waiting for CompositeController caches to sync", "controller", logging.Ref(pc.cc))
 		syncFuncs := make([]cache.InformerSynced, 0, 2+pc.childInformers.Len())
 		syncFuncs = append(syncFuncs, pc.dynClient.HasSynced, pc.parentInformer.Informer().HasSynced)
 		pc.childInformers.ForEach(func(_ schema.GroupVersionResource, childInformer *dynamicinformer.ResourceInformer) {
@@ -326,7 +326,7 @@ func (pc *parentController) Start() {
 		})
 		if !cache.WaitForNamedCacheSync(pc.parentResource.Kind, pc.ctx.Done(), syncFuncs...) {
 			// We wait forever unless Stop() is called, so this isn't an error.
-			pc.logger.Info("CompositeController cache sync never finished", "controller", pc.cc)
+			pc.logger.Info("CompositeController cache sync never finished", "controller", logging.Ref(pc.cc))
 			return
 		}
 
@@ -411,7 +411,7 @@ func (pc *parentController) enqueueParentObject(obj interface{}) {
 
 	key, err := common.KeyFunc(obj)
 	if err != nil {
-		utilruntime.HandleError(fmt.Errorf("couldn't get key for object %+v: %w", obj, err))
+		utilruntime.HandleError(fmt.Errorf("couldn't get key for object of type %T: %w", obj, err))
 		return
 	}
 	pc.queue.Add(key)
@@ -420,7 +420,7 @@ func (pc *parentController) enqueueParentObject(obj interface{}) {
 func (pc *parentController) enqueueParentObjectAfter(obj interface{}, delay time.Duration) {
 	key, err := common.KeyFunc(obj)
 	if err != nil {
-		utilruntime.HandleError(fmt.Errorf("couldn't get key for object %+v: %w", obj, err))
+		utilruntime.HandleError(fmt.Errorf("couldn't get key for object of type %T: %w", obj, err))
 		return
 	}
 	pc.queue.AddAfter(key, delay)
@@ -492,7 +492,7 @@ func (pc *parentController) onChildAdd(obj interface{}) {
 			// The controllerRef isn't a parent we know about.
 			return
 		}
-		pc.logger.V(4).Info("Child created or updated", "parent_kind", pc.parentResource.Kind, "parent", parent, "child", child)
+		pc.logger.V(4).Info("Child created or updated", "parent_kind", pc.parentResource.Kind, "parent", logging.Ref(parent), "child", logging.Ref(child))
 		pc.enqueueParentObject(parent)
 		return
 	}
@@ -503,7 +503,7 @@ func (pc *parentController) onChildAdd(obj interface{}) {
 	if len(parents) == 0 {
 		return
 	}
-	pc.logger.V(4).Info("Orphan child created or updated", "parent_kind", pc.parentResource.Kind, "child", child)
+	pc.logger.V(4).Info("Orphan child created or updated", "parent_kind", pc.parentResource.Kind, "child", logging.Ref(child))
 	for _, parent := range parents {
 		pc.enqueueParentObject(parent)
 	}
@@ -515,12 +515,12 @@ func (pc *parentController) onChildDelete(obj interface{}) {
 	if !ok {
 		tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
 		if !ok {
-			utilruntime.HandleError(fmt.Errorf("couldn't get object from tombstone %+v", obj))
+			utilruntime.HandleError(fmt.Errorf("couldn't get object from tombstone: unexpected type %T", obj))
 			return
 		}
 		child, ok = tombstone.Obj.(*unstructured.Unstructured)
 		if !ok {
-			utilruntime.HandleError(fmt.Errorf("tombstone contained object that is not *unstructured.Unstructured %#v", obj))
+			utilruntime.HandleError(fmt.Errorf("tombstone %q contained object of type %T, not *unstructured.Unstructured", tombstone.Key, tombstone.Obj))
 			return
 		}
 	}
@@ -538,7 +538,7 @@ func (pc *parentController) onChildDelete(obj interface{}) {
 		// The controllerRef isn't a parent we know about.
 		return
 	}
-	pc.logger.V(4).Info("Child deleted", "parent_kind", pc.parentResource.Kind, "parent", parent, "child", child)
+	pc.logger.V(4).Info("Child deleted", "parent_kind", pc.parentResource.Kind, "parent", logging.Ref(parent), "child", logging.Ref(child))
 	pc.enqueueParentObject(parent)
 }
 
@@ -596,7 +596,7 @@ func (pc *parentController) sync(ctx context.Context, key string) error {
 	var tooManyRequestError *hooks.TooManyRequestError
 	switch {
 	case errors.As(err, &tooManyRequestError):
-		pc.logger.Info("Resync due to too many request for sync hooks", "second", tooManyRequestError.AfterSecond, "parent", parent)
+		pc.logger.Info("Resync due to too many request for sync hooks", "second", tooManyRequestError.AfterSecond, "parent", logging.Ref(parent))
 		return err
 	case errors.Is(err, customize.ErrRelatedInformerNotSynced), errors.Is(err, common.ErrParentDeleteConflict):
 		pc.logger.V(4).Info("Transient error, requeueing parent object", "parent_kind", pc.parentResource.Kind, "object", klog.KRef(namespace, name), "err", err)

@@ -58,6 +58,7 @@ import (
 	"metacontroller/pkg/controller/common/finalizer"
 	dynamicclientset "metacontroller/pkg/dynamic/clientset"
 	dynamicdiscovery "metacontroller/pkg/dynamic/discovery"
+	"metacontroller/pkg/logging"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -313,13 +314,13 @@ func (c *decoratorController) Start() {
 		defer close(c.doneCh)
 		defer utilruntime.HandleCrash()
 
-		c.logger.Info("Starting DecoratorController", "controller", c.dc)
+		c.logger.Info("Starting DecoratorController", "controller", logging.Ref(c.dc))
 		c.eventRecorder.Eventf(c.dc, corev1.EventTypeNormal, events.ReasonStarting, "Starting controller: %s", c.dc.Name)
-		defer c.logger.Info("Shutting down DecoratorController", "controller", c.dc)
+		defer c.logger.Info("Shutting down DecoratorController", "controller", logging.Ref(c.dc))
 		defer c.eventRecorder.Eventf(c.dc, corev1.EventTypeNormal, events.ReasonStopping, "Stopping controller: %s", c.dc.Name)
 
 		// Wait for dynamic client and all informers.
-		c.logger.Info("Waiting for DecoratorController caches to sync", "controller", c.dc)
+		c.logger.Info("Waiting for DecoratorController caches to sync", "controller", logging.Ref(c.dc))
 		syncFuncs := make([]cache.InformerSynced, 0, 1+c.parentInformers.Len()+c.childInformers.Len())
 		c.parentInformers.ForEach(func(_ schema.GroupVersionResource, informer *dynamicinformer.ResourceInformer) {
 			syncFuncs = append(syncFuncs, informer.Informer().HasSynced)
@@ -329,7 +330,7 @@ func (c *decoratorController) Start() {
 		})
 		if !cache.WaitForNamedCacheSync(c.dc.Name, c.ctx.Done(), syncFuncs...) {
 			// We wait forever unless Stop() is called, so this isn't an error.
-			c.logger.Info("DecoratorController cache sync never finished", "controller", c.dc)
+			c.logger.Info("DecoratorController cache sync never finished", "controller", logging.Ref(c.dc))
 			return
 		}
 
@@ -414,7 +415,7 @@ func (c *decoratorController) enqueueParentObject(obj interface{}) {
 
 	key, err := parentQueueKey(obj)
 	if err != nil {
-		utilruntime.HandleError(fmt.Errorf("couldn't get key for object %+v: %w", obj, err))
+		utilruntime.HandleError(fmt.Errorf("couldn't get key for object of type %T: %w", obj, err))
 		return
 	}
 	c.queue.Add(key)
@@ -423,7 +424,7 @@ func (c *decoratorController) enqueueParentObject(obj interface{}) {
 func (c *decoratorController) enqueueParentObjectAfter(obj interface{}, delay time.Duration) {
 	key, err := parentQueueKey(obj)
 	if err != nil {
-		utilruntime.HandleError(fmt.Errorf("couldn't get key for object %+v: %w", obj, err))
+		utilruntime.HandleError(fmt.Errorf("couldn't get key for object of type %T: %w", obj, err))
 		return
 	}
 	c.queue.AddAfter(key, delay)
@@ -515,7 +516,7 @@ func (c *decoratorController) onChildAdd(obj interface{}) {
 		// The controllerRef isn't a parent we know about.
 		return
 	}
-	c.logger.V(4).Info("Child created or updated", "controller", c.dc, "parent", parent, "child", child)
+	c.logger.V(4).Info("Child created or updated", "controller", logging.Ref(c.dc), "parent", logging.Ref(parent), "child", logging.Ref(child))
 	c.enqueueParentObject(parent)
 }
 
@@ -525,12 +526,12 @@ func (c *decoratorController) onChildDelete(obj interface{}) {
 	if !ok {
 		tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
 		if !ok {
-			utilruntime.HandleError(fmt.Errorf("couldn't get object from tombstone %+v", obj))
+			utilruntime.HandleError(fmt.Errorf("couldn't get object from tombstone: unexpected type %T", obj))
 			return
 		}
 		child, ok = tombstone.Obj.(*unstructured.Unstructured)
 		if !ok {
-			utilruntime.HandleError(fmt.Errorf("tombstone contained object that is not *unstructured.Unstructured %#v", obj))
+			utilruntime.HandleError(fmt.Errorf("tombstone %q contained object of type %T, not *unstructured.Unstructured", tombstone.Key, tombstone.Obj))
 			return
 		}
 	}
@@ -548,7 +549,7 @@ func (c *decoratorController) onChildDelete(obj interface{}) {
 		// The controllerRef isn't a parent we know about.
 		return
 	}
-	c.logger.V(4).Info("DecoratorController child deleted", "controller", c.dc, "parent", parent, "child", child)
+	c.logger.V(4).Info("DecoratorController child deleted", "controller", logging.Ref(c.dc), "parent", logging.Ref(parent), "child", logging.Ref(child))
 	c.enqueueParentObject(parent)
 }
 
@@ -584,7 +585,7 @@ func (c *decoratorController) sync(ctx context.Context, key string) error {
 	var tooManyRequestError *hooks.TooManyRequestError
 	switch {
 	case errors.As(err, &tooManyRequestError):
-		c.logger.Info("Resync due to too many request for sync hooks", "second", tooManyRequestError.AfterSecond, "parent", parent)
+		c.logger.Info("Resync due to too many request for sync hooks", "second", tooManyRequestError.AfterSecond, "parent", logging.Ref(parent))
 		return err
 	case errors.Is(err, customize.ErrRelatedInformerNotSynced), errors.Is(err, common.ErrParentDeleteConflict), errors.Is(err, ErrParentUpdateConflict):
 		c.logger.V(4).Info("Transient error, requeueing parent object", "kind", kind, "object", klog.KRef(namespace, name), "err", err)
@@ -609,7 +610,7 @@ func (c *decoratorController) syncParentObject(ctx context.Context, parent *unst
 		return nil
 	}
 
-	c.logger.V(4).Info("DecoratorController sync", "controller", c.dc, "parent", parent)
+	c.logger.V(4).Info("DecoratorController sync", "controller", logging.Ref(c.dc), "parent", logging.Ref(parent))
 
 	parentClient, err := c.dynClient.Kind(parent.GetAPIVersion(), parent.GetKind())
 	if err != nil {
@@ -700,7 +701,7 @@ func (c *decoratorController) syncParentObject(ctx context.Context, parent *unst
 				switch {
 				case apierrors.IsNotFound(err):
 					// Swallow the error since there's no point retrying if the child is gone.
-					c.logger.V(4).Info("DecoratorController Failed to sync status, parent object has been deleted", "controller", c.dc, "parent", parent)
+					c.logger.V(4).Info("DecoratorController Failed to sync status, parent object has been deleted", "controller", logging.Ref(c.dc), "parent", logging.Ref(parent))
 					return nil
 				case apierrors.IsConflict(err):
 					// The parent changed after this sync started. Sync the parent again
@@ -720,12 +721,12 @@ func (c *decoratorController) syncParentObject(ctx context.Context, parent *unst
 			controllerutil.RemoveFinalizer(updatedParent, c.finalizer.Name)
 		}
 
-		c.logger.V(4).Info("DecoratorController updating", "controller", c.dc, "parent", parent)
+		c.logger.V(4).Info("DecoratorController updating", "controller", logging.Ref(c.dc), "parent", logging.Ref(parent))
 		_, err = parentClient.Namespace(parent.GetNamespace()).Update(ctx, updatedParent, metav1.UpdateOptions{})
 		if err != nil {
 			if apierrors.IsNotFound(err) {
 				// Swallow the error since there's no point retrying if the parent is gone.
-				c.logger.V(4).Info("DecoratorController Failed to sync, parent object has been deleted", "controller", c.dc, "parent", parent)
+				c.logger.V(4).Info("DecoratorController Failed to sync, parent object has been deleted", "controller", logging.Ref(c.dc), "parent", logging.Ref(parent))
 				return nil
 			} else if apierrors.IsConflict(err) {
 				// The parent changed after this sync started. Sync the parent again

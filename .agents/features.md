@@ -44,6 +44,9 @@ A feature is frequently more than Go code. Do each row that applies.
   `Copyright <year> Metacontroller authors.`
 - `gofmt` and `goimports` are enforced by `make lint`. The linter list is in
   `.golangci.yaml`. `exhaustive` is on: handle each enum value in a `switch`.
+- Do not give a full Kubernetes object to a log call or to a `%v` verb. In
+  development mode, the logger writes all fields, also the data of a Secret.
+  Use `logging.Ref(obj)`. A unit test in `pkg/logging/` finds these calls.
 - A new CRD field must be optional, or have a default. Existing controller
   objects in user clusters must stay valid.
 - CA bundles and auth material are resolved one time, at create or update of the
