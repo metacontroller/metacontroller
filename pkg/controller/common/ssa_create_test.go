@@ -36,14 +36,14 @@ import (
 const createdFields = `{"f:spec":{"f:key":{}}}`
 
 // newCreatedChild returns obj as the API server stores it after a create
-// request with the field manager "metacontroller".
+// request with the create field manager "metacontroller-create".
 func newCreatedChild(obj *unstructured.Unstructured, resourceVersion string) *unstructured.Unstructured {
 	created := obj.DeepCopy()
 	created.SetUID(types.UID(obj.GetName() + "-uid"))
 	created.SetGeneration(1)
 	created.SetResourceVersion(resourceVersion)
 	created.SetManagedFields([]metav1.ManagedFieldsEntry{{
-		Manager:    ssaTestOptions.FieldManager,
+		Manager:    ssaCreateFieldManager(ssaTestOptions.FieldManager),
 		Operation:  metav1.ManagedFieldsOperationUpdate,
 		APIVersion: TestAPIVersion,
 		FieldsType: "FieldsV1",
@@ -57,6 +57,7 @@ func newCreatedChild(obj *unstructured.Unstructured, resourceVersion string) *un
 func withAppliedFields(created *unstructured.Unstructured, resourceVersion string) *unstructured.Unstructured {
 	patched := created.DeepCopy()
 	managedFields := patched.GetManagedFields()
+	managedFields[0].Manager = ssaTestOptions.FieldManager
 	managedFields[0].Operation = metav1.ManagedFieldsOperationApply
 	patched.SetManagedFields(managedFields)
 	patched.SetResourceVersion(resourceVersion)
@@ -119,8 +120,8 @@ func TestServerSideApply_whenChildIsNotObserved_createsChildAndTakesAppliedOwner
 	if f.createCount != 1 {
 		t.Fatalf("expected 1 create request, got %d", f.createCount)
 	}
-	if got := f.lastCreate.CreateOptions; got.FieldManager != ssaTestOptions.FieldManager || len(got.DryRun) != 0 {
-		t.Errorf("expected a create request with the field manager %q and no dry run, got %+v", ssaTestOptions.FieldManager, got)
+	if got := f.lastCreate.CreateOptions; got.FieldManager != "metacontroller-create" || len(got.DryRun) != 0 {
+		t.Errorf("expected a create request with the field manager %q and no dry run, got %+v", "metacontroller-create", got)
 	}
 	if refs := f.lastCreate.GetObject().(*unstructured.Unstructured).GetOwnerReferences(); len(refs) != 1 || refs[0].UID != parent.GetUID() {
 		t.Errorf("expected the controller reference of the parent on the created child, got %v", refs)
@@ -268,5 +269,171 @@ func TestSSATakeAppliedOwnership_whenNoUpdateEntry_sendsNoPatch(t *testing.T) {
 	}
 	if got.GetResourceVersion() != "10" {
 		t.Errorf("expected the same object, got resourceVersion %s", got.GetResourceVersion())
+	}
+}
+
+func TestServerSideApply_whenChildChangesBeforeOwnershipPatch_storesNoCacheEntry(t *testing.T) {
+	f := newSSATestFixture(t)
+	desired := newDesiredChild("child", "new")
+	cleanupCacheEntry(t, f.client, desired)
+	var changed *unstructured.Unstructured
+	f.createResult = func(obj *unstructured.Unstructured) *unstructured.Unstructured {
+		changed = newCreatedChild(obj, "12")
+		changed.Object["spec"] = map[string]interface{}{"key": "other-client"}
+		changed.SetGeneration(2)
+		return newCreatedChild(obj, "10")
+	}
+	f.getResult = func() (*unstructured.Unstructured, error) { return changed.DeepCopy(), nil }
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		if f.patchCount == 1 {
+			return nil, apierrors.NewConflict(schema.GroupResource{Group: TestGroup, Resource: TestResource}, "child", errors.New("changed"))
+		}
+		return withAppliedFields(changed, "13"), nil
+	}
+
+	if err := applyCreate(t, f, newTestParent(), desired); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+
+	if f.patchCount != 2 {
+		t.Errorf("expected 2 patch requests, got %d", f.patchCount)
+	}
+	if _, ok := lastUpdatedCache.Load(lastUpdateCacheKey(f.client, desired)); ok {
+		t.Error("expected no cache entry, because another client changed the child after the create")
+	}
+}
+
+func TestServerSideApply_whenConflictAndContentIsSame_storesCacheEntry(t *testing.T) {
+	f := newSSATestFixture(t)
+	desired := newDesiredChild("child", "new")
+	cleanupCacheEntry(t, f.client, desired)
+	var current *unstructured.Unstructured
+	f.createResult = func(obj *unstructured.Unstructured) *unstructured.Unstructured {
+		current = newCreatedChild(obj, "12")
+		current.Object["status"] = map[string]interface{}{"ready": true}
+		return newCreatedChild(obj, "10")
+	}
+	f.getResult = func() (*unstructured.Unstructured, error) { return current.DeepCopy(), nil }
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		if f.patchCount == 1 {
+			return nil, apierrors.NewConflict(schema.GroupResource{Group: TestGroup, Resource: TestResource}, "child", errors.New("changed"))
+		}
+		return withAppliedFields(current, "13"), nil
+	}
+
+	if err := applyCreate(t, f, newTestParent(), desired); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+
+	entry, ok := lastUpdatedCache.Load(lastUpdateCacheKey(f.client, desired))
+	if !ok || entry.resourceversion != "13" {
+		t.Errorf("expected a cache entry at resourceVersion 13 after a status change, got %+v", entry)
+	}
+}
+
+func TestServerSideApply_whenDesiredChildHasNoName_returnsErrorAndDoesNotCreate(t *testing.T) {
+	f := newSSATestFixture(t)
+	desired := newDesiredChild("", "new")
+	desired.SetGenerateName("child-")
+	f.patchResult = func() (*unstructured.Unstructured, error) { return nil, nil }
+
+	err := applyCreate(t, f, newTestParent(), desired)
+
+	if err == nil || !strings.Contains(err.Error(), "metadata.name") {
+		t.Fatalf("expected an error about metadata.name, got %v", err)
+	}
+	if f.createCount != 0 || f.patchCount != 0 {
+		t.Errorf("expected no create and no patch request, got %d creates and %d patches", f.createCount, f.patchCount)
+	}
+}
+
+// The create passed, but the ownership patch failed. The child keeps the
+// Update entry of the create field manager. The next sync observes the child.
+// It must move the fields to the Apply entry before the server-side apply.
+// Then the apply can remove a field that the hook no longer returns.
+func TestServerSideApply_whenOwnershipPatchFailedBefore_movesFieldsOnObservedSync(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child", "new")
+	cleanupCacheEntry(t, f.client, desired)
+	var created *unstructured.Unstructured
+	f.createResult = func(obj *unstructured.Unstructured) *unstructured.Unstructured {
+		created = newCreatedChild(obj, "10")
+		return created
+	}
+	f.patchResult = func() (*unstructured.Unstructured, error) { return nil, errors.New("connection refused") }
+	if err := applyCreate(t, f, parent, desired); err == nil {
+		t.Fatal("expected an error from the first sync")
+	}
+
+	// The hook no longer returns spec.key.
+	reduced := NewUnstructured(TestAPIVersion, TestKind, TestNamespace, "child")
+	f.patchTypes = nil
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		if len(f.patchTypes) == 1 {
+			return withAppliedFields(created, "11"), nil
+		}
+		applied := withAppliedFields(created, "12")
+		delete(applied.Object, "spec")
+		return applied, nil
+	}
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateInPlaceStrategy{},
+		parent:         parent,
+		observed:       created.DeepCopy(),
+		desired:        reduced,
+	}); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+
+	if len(f.patchTypes) != 2 || f.patchTypes[0] != types.JSONPatchType || f.patchTypes[1] != types.ApplyPatchType {
+		t.Fatalf("expected a JSON patch and then a server-side apply patch, got %v", f.patchTypes)
+	}
+	var applied map[string]interface{}
+	if err := json.Unmarshal(f.lastPatch, &applied); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := applied["spec"]; ok {
+		t.Errorf("expected an apply patch without spec, got %s", f.lastPatch)
+	}
+	entry, ok := lastUpdatedCache.Load(lastUpdateCacheKey(f.client, reduced))
+	if !ok || entry.resourceversion != "12" {
+		t.Errorf("expected a cache entry from the apply at resourceVersion 12, got %+v", entry)
+	}
+}
+
+// A child that dynamic apply created has an Update entry of the field manager
+// "metacontroller". Metacontroller must not move these fields.
+func TestServerSideApply_whenObservedChildHasDynamicApplyEntry_doesNotMoveFields(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child", "new")
+	cleanupCacheEntry(t, f.client, desired)
+	observed := newCreatedChild(desired, "10")
+	managedFields := observed.GetManagedFields()
+	managedFields[0].Manager = ssaTestOptions.FieldManager
+	observed.SetManagedFields(managedFields)
+	observed.SetOwnerReferences([]metav1.OwnerReference{*MakeControllerRef(parent)})
+	f.patchResult = func() (*unstructured.Unstructured, error) { return withAppliedFields(observed, "11"), nil }
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: childUpdateInPlaceStrategy{},
+		parent:         parent,
+		observed:       observed,
+		desired:        desired,
+	}); err != nil {
+		t.Fatalf("expected no error, got %v", err)
+	}
+
+	if len(f.patchTypes) != 1 || f.patchTypes[0] != types.ApplyPatchType {
+		t.Errorf("expected only a server-side apply patch, got %v", f.patchTypes)
 	}
 }

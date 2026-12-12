@@ -452,6 +452,13 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		return nil
 	}
 
+	if op.desired.GetName() == "" {
+		// The children maps use the name as the key. A name that the API
+		// server makes from metadata.generateName does not match the desired
+		// child. Thus each sync creates one more child.
+		return fmt.Errorf("can't create or update %v child in namespace %q: server-side apply needs metadata.name, metadata.generateName is not supported", op.desired.GetKind(), op.desired.GetNamespace())
+	}
+
 	h.claimOwnership(op)
 
 	var data []byte
@@ -484,6 +491,19 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		if op.observed.GetDeletionTimestamp() != nil {
 			logging.Logger.Info("Not updating", "parent", op.parent, "child", op.desired, "reason", "Pending deletion of child object")
 			return nil
+		}
+
+		// If the move of the managed fields after the create failed, the
+		// child still has the Update entry of the create field manager. Do
+		// the move again before a cache entry or the update method stops
+		// this sync. The parent owns the observed child.
+		if hasUpdateEntry(op.observed, ssaCreateFieldManager(h.ssaOptions.FieldManager)) {
+			logging.Logger.Info("Moving the managed fields of the create to the Apply operation", "parent", describeObject(op.parent), "child", describeObject(op.observed))
+			owned, err := ssaTakeAppliedOwnership(ctx, h.client.Namespace(op.observed.GetNamespace()), h.ssaOptions.FieldManager, op.observed)
+			if err != nil {
+				return err
+			}
+			op.observed = owned
 		}
 
 		// An entry from a sync with another update method does not stop
@@ -572,15 +592,21 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		// The informer shows only the children that the parent owns. Thus
 		// another object with this name can exist. ssaCreate does not change
 		// such an object (issue 1383).
-		logging.Logger.Info("Creating", "parent", op.parent, "child", op.desired)
-		created, err := ssaCreate(ctx, h.client.Namespace(op.desired.GetNamespace()), h.ssaOptions.FieldManager, op.desired)
+		logging.Logger.Info("Creating", "parent", describeObject(op.parent), "child", describeObject(op.desired))
+		created, liveMatch, err := ssaCreate(ctx, h.client.Namespace(op.desired.GetNamespace()), h.ssaOptions.FieldManager, op.desired)
 		if err != nil {
 			if apierrors.IsAlreadyExists(err) {
 				// Swallow the error since there's no point retrying if the child already exists
-				logging.Logger.Info("Failed to create child, child object already exists", "parent", op.parent, "child", op.desired)
+				logging.Logger.Info("Failed to create child, child object already exists", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 				return nil
 			}
 			return err
+		}
+		if !liveMatch {
+			// Another client changed the child after the create. The next
+			// sync must examine the child, so do not store a cache entry.
+			logging.Logger.Info("Child changed after the create, not storing a cache entry", "parent", describeObject(op.parent), "child", describeObject(op.desired))
+			return nil
 		}
 		storeState(created.GetGeneration(), created.GetResourceVersion(), created.GetUID())
 		return nil
