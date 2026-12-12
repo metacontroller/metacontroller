@@ -26,6 +26,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
@@ -117,9 +118,14 @@ func (f *Fixture) RunOwnedFieldDrift(tc OwnedFieldDriftCase) {
 	}
 
 	t.Logf("Waiting for the child...")
+	var originalUID types.UID
 	if err := f.Wait(func() (bool, error) {
-		_, err := children.Get(context.TODO(), ownedFieldDriftChildName, metav1.GetOptions{})
-		return err == nil, err
+		child, err := children.Get(context.TODO(), ownedFieldDriftChildName, metav1.GetOptions{})
+		if err != nil {
+			return false, err
+		}
+		originalUID = child.GetUID()
+		return true, nil
 	}); err != nil {
 		t.Fatalf("the child does not exist: %v", err)
 	}
@@ -140,9 +146,15 @@ func (f *Fixture) RunOwnedFieldDrift(tc OwnedFieldDriftCase) {
 		if err != nil {
 			return false, err
 		}
+		if child.GetUID() != originalUID {
+			// Metacontroller must take ownership of the label in place. A
+			// new child also has the label and the ownership, so stop the
+			// test here.
+			t.Fatalf("Metacontroller replaced the child: UID %s, expected UID %s", child.GetUID(), originalUID)
+		}
 		return child.GetLabels()[ownedFieldDriftLabel] == ownedFieldDriftDesired && ownsLabel(child, ownedFieldDriftLabel), nil
 	}); err != nil {
-		t.Fatalf("the field manager %q does not own the label %q: %v", ssaFieldManager, ownedFieldDriftLabel, err)
+		t.Fatalf("the field manager %q does not own the label %q on the original child: %v", ssaFieldManager, ownedFieldDriftLabel, err)
 	}
 
 	t.Logf("Changing the label with another client...")

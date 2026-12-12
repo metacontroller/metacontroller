@@ -145,10 +145,12 @@ const noMatchGeneration = -1
 // dryRunNeedsApply returns true if ServerSideApply.Apply changes the child
 // after this result of the dry-run. The dry-run succeeded with a diff, or it
 // returned Invalid for a Recreate method and Apply does not keep the child.
-// Then Apply recreates the child.
+// Then Apply recreates the child. For a Recreate method, an equal dry-run
+// also needs Apply: Apply applies the desired child in place, so that
+// Metacontroller owns all fields of the desired child (ssaRecreateApply).
 func dryRunNeedsApply(method v1alpha1.ChildUpdateMethod, equal bool, err error, keep bool) bool {
 	if err == nil {
-		return !equal
+		return !equal || isRecreateMethod(method)
 	}
 	return apierrors.IsInvalid(err) && isRecreateMethod(method) && !keep
 }
