@@ -367,3 +367,74 @@ func TestDeleteParentObject_whenRolloutBackoffHasParent_forgetsParent(t *testing
 		t.Errorf("expected no backoff state for the deleted parent, got %d errors", got)
 	}
 }
+
+// The latest revision claims all children, so the move loop does nothing.
+// The final check sends a dry-run. The dry-run result is equal to the child,
+// so the rollout is complete.
+func TestSyncRollingUpdate_whenSSAAllChildrenOnLatestAndDryRunIsEqual_setsUpdatedTrue(t *testing.T) {
+	parent := newSSARollingTestParent("parent-final-equal")
+	child := newSSARollingTestChild(parent, "rolling-final-equal", "new")
+	observedChild := newSSARollingTestObserved(parent, child)
+	pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) { return observedChild.DeepCopy(), nil })
+	revisions := newSSARollingTestRevisions(parent, []*unstructured.Unstructured{child}, []string{child.GetName()}, nil)
+	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{observedChild})
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUpdatedCondition(t, revisions[0].syncResult.Status, "OnLatestRevision")
+	if len(queue.addedAfter) != 0 {
+		t.Errorf("expected no requeue, got %v", queue.addedAfter)
+	}
+}
+
+// The latest revision claims all children. The dry-run of the final check
+// shows that the last child is not updated yet. The update of the child
+// starts an informer event, so the rollout does not requeue the parent.
+func TestSyncRollingUpdate_whenSSAAllChildrenOnLatestAndLastChildIsNotUpdated_setsRolloutWaiting(t *testing.T) {
+	parent := newSSARollingTestParent("parent-final-not-updated")
+	child := newSSARollingTestChild(parent, "rolling-final-not-updated", "new")
+	dryRunResult := newSSARollingTestObserved(parent, child)
+	dryRunResult.SetGeneration(2)
+	pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) { return dryRunResult.DeepCopy(), nil })
+	revisions := newSSARollingTestRevisions(parent, []*unstructured.Unstructured{child}, []string{child.GetName()}, nil)
+	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{
+		newSSARollingTestObserved(parent, newSSARollingTestChild(parent, child.GetName(), "old")),
+	})
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutWaiting")
+	if len(queue.addedAfter) != 0 {
+		t.Errorf("expected no requeue, got %v", queue.addedAfter)
+	}
+}
+
+// The latest revision claims all children. The dry-run of the final check
+// fails with a timeout. No informer event comes for this error. The rollout
+// must set RolloutWaiting, return no error, and sync the parent again after
+// a delay.
+func TestSyncRollingUpdate_whenSSAAllChildrenOnLatestAndDryRunFails_requeuesParentAfterDelay(t *testing.T) {
+	pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) {
+		return nil, apierrors.NewServerTimeout(schema.GroupResource{Group: TestGroup, Resource: TestResource}, "patch", 1)
+	})
+	parent := newSSARollingTestParent("parent-final-dry-run-fails")
+	child := newSSARollingTestChild(parent, "rolling-final-dry-run-fails", "new")
+	revisions := newSSARollingTestRevisions(parent, []*unstructured.Unstructured{child}, []string{child.GetName()}, nil)
+	observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{newSSARollingTestObserved(parent, child)})
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutWaiting")
+	if got, ok := queue.addedAfter["rolling-ns/parent-final-dry-run-fails"]; !ok || got != rolloutRequeueDelay {
+		t.Errorf("expected a requeue of the parent after %v, got %v", rolloutRequeueDelay, queue.addedAfter)
+	}
+}

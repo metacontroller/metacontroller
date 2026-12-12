@@ -250,12 +250,19 @@ these values:
 
 If a child resource uses a rolling update method, Metacontroller sets the
 condition `Updated` in the parent status at each sync that manages the
-rolling children. This also applies after a rollout is complete. A sync of a
-parent that is being deleted does not manage the children if the parent does
-not have the finalizer of Metacontroller, or if it has a finalizer of the
-garbage collector. Then Metacontroller does not set the condition, and the
-parent status comes from the sync hook only. The condition is `True` with reason
-`OnLatestRevision` only when all of these statements are true:
+rolling children. This also applies after a rollout is complete.
+
+Metacontroller does not manage the children of a parent that is being deleted
+in these cases:
+
+- The parent does not have the finalizer of Metacontroller.
+- The parent has a finalizer of the garbage collector.
+
+In these cases, Metacontroller does not set the condition. The parent status
+comes from the sync hook only.
+
+The condition is `True` with reason `OnLatestRevision` only when all of these
+statements are true:
 
 - Metacontroller observes every rolling child. Metacontroller does not
   observe a child that is not in its cache.
@@ -277,6 +284,10 @@ or `RolloutWaiting`. After a rollout is complete, a rolling child can fail
 one of these checks. Then the condition changes to `False` with reason
 `RolloutWaiting`. For example, a rolling child fails a status check, or a
 rolling child is missing.
+
+With server-side apply, the check can send a dry-run request for a child. If
+this request fails, the condition is also `False` with reason
+`RolloutWaiting`. Metacontroller then syncs the parent again after a delay.
 
 These checks apply to the rolling children that the latest revision desires.
 These are the children in the latest sync hook response. A child that the
