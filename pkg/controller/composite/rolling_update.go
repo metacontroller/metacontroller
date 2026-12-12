@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"metacontroller/pkg/controller/common"
 	"metacontroller/pkg/controller/common/api"
+	commonv1 "metacontroller/pkg/controller/common/api/v1"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -191,7 +192,9 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 	for _, child := range latest.syncResult.Children {
 		apiGroup, _ := common.ParseAPIVersion(child.GetAPIVersion())
 		kind := child.GetKind()
-		name := child.GetName()
+		// The claims use the name relative to the parent. For a namespaced
+		// child of a cluster-scoped parent, this name is "<namespace>/<name>".
+		name := commonv1.RelativeName(latest.parent, child)
 
 		// Skip if rolling update isn't enabled for this child type.
 		if !pc.updateStrategy.isRolling(apiGroup, kind) {

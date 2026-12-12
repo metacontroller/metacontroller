@@ -128,7 +128,7 @@ func TestRelativeObjectMap_RelativeName_SameNamespace(t *testing.T) {
 	object.SetNamespace("ss")
 	object.SetName("other")
 
-	relativeStr := relativeName(&parent, object)
+	relativeStr := RelativeName(&parent, object)
 
 	if relativeStr != "other" {
 		t.Logf("Expected relative name to be %s, but is %s", "other", relativeStr)
@@ -149,7 +149,7 @@ func TestRelativeObjectMap_RelativeName_ClusteredParent(t *testing.T) {
 	object.SetNamespace("some")
 	object.SetName("other")
 
-	relativeStr := relativeName(&parent, object)
+	relativeStr := RelativeName(&parent, object)
 
 	if relativeStr != "some/other" {
 		t.Logf("Expected relative name to be %s, but is %s", "some/other", relativeStr)
@@ -170,7 +170,7 @@ func TestRelativeObjectMap_RelativeName_BothClustered(t *testing.T) {
 	object.SetNamespace("")
 	object.SetName("other")
 
-	relativeStr := relativeName(&parent, object)
+	relativeStr := RelativeName(&parent, object)
 
 	if relativeStr != "other" {
 		t.Logf("Expected relative name to be %s, but is %s", "other", relativeStr)

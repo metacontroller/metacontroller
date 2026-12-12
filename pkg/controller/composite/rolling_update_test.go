@@ -225,6 +225,18 @@ func newLastChildRollout(
 ) (*parentController, []*parentRevision, api.ObjectMap) {
 	t.Helper()
 	parent := newRollingTestObject("example.com/v1", "Parent", "ns", "parent")
+	return newLastChildRolloutForParent(t, parent, strategy, observed)
+}
+
+// newLastChildRolloutForParent is newLastChildRollout for the given parent.
+// The child is in the namespace "ns".
+func newLastChildRolloutForParent(
+	t *testing.T,
+	parent *unstructured.Unstructured,
+	strategy *v1alpha1.CompositeControllerChildUpdateStrategy,
+	observed func(*unstructured.Unstructured) *unstructured.Unstructured,
+) (*parentController, []*parentRevision, api.ObjectMap) {
+	t.Helper()
 	child := newRollingTestObject("example.com/v1", "Child", "ns", "child")
 	pc := &parentController{updateStrategy: updateStrategyMap{
 		claimMapKey("example.com", "Child"): strategy,
@@ -481,5 +493,30 @@ func TestSyncRollingUpdate_whenStatusHasUpdatedTrueAndLastChildIsTerminating_set
 	other, err := dynamicobject.GetStatusCondition(map[string]interface{}{"status": revisions[0].syncResult.Status}, "Other")
 	if err != nil || other == nil || other.Status != "True" {
 		t.Errorf("expected condition Other=True, got %+v (error: %v)", other, err)
+	}
+}
+
+// The claims of a cluster-scoped parent use "<namespace>/<name>" for a
+// namespaced child. The rollout loop must use the same name. Otherwise, it
+// does not find the claim of the latest revision, and the rollout never
+// completes.
+func TestSyncRollingUpdate_whenParentIsClusterScopedAndChildIsNamespaced_setsUpdatedTrue(t *testing.T) {
+	strategy := &v1alpha1.CompositeControllerChildUpdateStrategy{Method: v1alpha1.ChildUpdateRollingRecreate}
+	parent := newRollingTestObject("example.com/v1", "Parent", "", "parent")
+	pc, revisions, observed := newLastChildRolloutForParent(t, parent, strategy, func(child *unstructured.Unstructured) *unstructured.Unstructured {
+		return child
+	})
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	condition := getUpdatedCondition(t, revisions[0].syncResult.Status)
+	if condition.Status != "True" || condition.Reason != "OnLatestRevision" {
+		t.Errorf("expected Updated=True with reason OnLatestRevision, got Updated=%v with reason %v: %v", condition.Status, condition.Reason, condition.Message)
+	}
+	if names := revisions[0].revision.Children[0].Names; len(names) != 1 || names[0] != "ns/child" {
+		t.Errorf("expected the claim [ns/child], got %v", names)
 	}
 }
