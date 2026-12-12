@@ -9,6 +9,7 @@ the end-to-end tests.
 examples/<name>/
 ├── README.md
 ├── test.sh      # smoke test; optional crd_version argument (default v1)
+├── chainsaw-test.yaml  # Chainsaw test (proof of concept; bluegreen and catset only)
 ├── manifest/    # controller object + hook server (Python standard library, Jsonnet, or Node.js)
 └── v1/          # kustomize overlay with `bases: ../manifest`
 ```
@@ -41,6 +42,21 @@ cd examples && ./test.sh              # or: cd examples/<name> && ./test.sh
 
 CI runs this for each entry in `.github/config/kind-matrix-config.json`.
 
+### Chainsaw (proof of concept)
+`bluegreen/` and `catset/` also have a [Chainsaw](https://kyverno.github.io/chainsaw/)
+test (`chainsaw-test.yaml`). Chainsaw is a tool for end-to-end (e2e) tests. You
+write each test as YAML. `mise install` installs it. The shared configuration is `examples/.chainsaw.yaml`.
+
+```bash
+make e2e-chainsaw                        # all tests in CHAINSAW_TESTS
+make e2e-chainsaw CHAINSAW_TESTS=catset  # one test
+```
+
+Each test runs in a new namespace. Chainsaw deletes the namespace after the
+test. The tests run one at a time, because all examples share one
+Metacontroller instance. CI runs these tests after `test.sh` and keeps the
+JUnit report with the logs.
+
 ## RULES
 - Python hooks use only the standard library (`http.server`). Do not add a web
   framework or a third-party package.
@@ -53,6 +69,12 @@ CI runs this for each entry in `.github/config/kind-matrix-config.json`.
 - `.golangci.yaml` excludes `examples/`. `make unit-test` excludes it too.
 
 ## TRAPS
+- In a Chainsaw test, use `script` with `kubectl apply -k` to install a
+  controller. The Chainsaw `apply` operation does not read kustomize
+  directories. Add a `cleanup` script that runs `kubectl delete -k`.
+- A Chainsaw `patch` is a merge patch. A merge patch replaces a full list, for
+  example `metadata.finalizers`. Use a `script` with `kubectl patch --type=json`
+  to add one item to a list.
 - `webhook-auth/test.sh` must not run on a production cluster. The script says so.
 - The `catset` and `bluegreen` Makefiles set `CODE_GENERATOR_VERSION`, but they
   install `controller-gen@latest`. The pin has no effect, and the generated

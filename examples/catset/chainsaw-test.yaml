@@ -1,0 +1,196 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: catset
+spec:
+  description: >-
+    Install the CatSet controller, create a CatSet, scale it up and down, do a
+    rolling update, then delete it. The finalize hook must scale the CatSet to 0 replicas before
+    Metacontroller removes its finalizer.
+  catch:
+  - podLogs:
+      namespace: metacontroller
+      name: metacontroller-0
+      tail: 200
+  - podLogs:
+      namespace: metacontroller
+      selector: app=catset-controller
+      tail: 200
+  - events: {}
+  - get:
+      apiVersion: ctl.enisoc.com/v1
+      kind: CatSet
+      name: nginx-backend
+      format: yaml
+  steps:
+  - name: install-controller
+    try:
+    - script:
+        content: kubectl apply -k v1
+    - assert:
+        resource:
+          apiVersion: apiextensions.k8s.io/v1
+          kind: CustomResourceDefinition
+          metadata:
+            name: catsets.ctl.enisoc.com
+          status:
+            (conditions[?type == 'Established']):
+            - status: "True"
+    cleanup:
+    - script:
+        content: kubectl delete -k v1 --ignore-not-found
+  - name: create
+    try:
+    - apply:
+        file: my-catset.yaml
+    - assert:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: CatSet
+          metadata:
+            name: nginx-backend
+          status:
+            readyReplicas: 3
+  - name: scale-up
+    try:
+    - patch:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: CatSet
+          metadata:
+            name: nginx-backend
+          spec:
+            replicas: 4
+    - assert:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: CatSet
+          metadata:
+            name: nginx-backend
+          status:
+            readyReplicas: 4
+  - name: scale-down
+    try:
+    - patch:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: CatSet
+          metadata:
+            name: nginx-backend
+          spec:
+            replicas: 2
+    - assert:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: CatSet
+          metadata:
+            name: nginx-backend
+          status:
+            readyReplicas: 2
+            replicas: 2
+  - name: rolling-update
+    description: >-
+      Change the Pod template. RollingRecreate must replace each Pod with a new
+      Pod that uses the new template.
+    try:
+    - script:
+        content: kubectl get pod nginx-backend-0 -n "$NAMESPACE" -o 'jsonpath={.metadata.uid}'
+        outputs:
+        - name: uid0
+          value: ($stdout)
+    - script:
+        content: kubectl get pod nginx-backend-1 -n "$NAMESPACE" -o 'jsonpath={.metadata.uid}'
+        outputs:
+        - name: uid1
+          value: ($stdout)
+    - patch:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: CatSet
+          metadata:
+            name: nginx-backend
+          spec:
+            template:
+              metadata:
+                annotations:
+                  rollout: v2
+    - assert:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: CatSet
+          metadata:
+            name: nginx-backend
+          status:
+            (conditions[?type == 'Updated']):
+            - status: "True"
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: nginx-backend-0
+            annotations:
+              rollout: v2
+            # RollingRecreate must replace the Pod, not update it in place.
+            (uid != $uid0): true
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: nginx-backend-1
+            annotations:
+              rollout: v2
+            # RollingRecreate must replace the Pod, not update it in place.
+            (uid != $uid1): true
+          status:
+            (conditions[?type == 'Ready']):
+            - status: "True"
+  - name: finalize
+    description: >-
+      Add a test finalizer so that the CatSet stays after Metacontroller
+      removes its own finalizer. Then the test can read the final status.
+    try:
+    # A merge patch replaces the full finalizers list. Use a JSON patch to append.
+    - script:
+        content: >-
+          kubectl patch catset nginx-backend -n "$NAMESPACE" --type=json
+          -p '[{"op":"add","path":"/metadata/finalizers/-","value":"metacontroller.io/catset-test"}]'
+    # Do not wait for the deletion: the test finalizer blocks it.
+    - script:
+        content: kubectl delete catset nginx-backend -n "$NAMESPACE" --wait=false
+    - assert:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: CatSet
+          metadata:
+            name: nginx-backend
+            # A list must match in full. This also asserts that Metacontroller
+            # removed its own finalizer.
+            finalizers:
+            - metacontroller.io/catset-test
+          status:
+            replicas: 0
+    - script:
+        content: >-
+          kubectl patch catset nginx-backend -n "$NAMESPACE" --type=merge
+          -p '{"metadata":{"finalizers":[]}}'
+    - error:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: CatSet
+          metadata:
+            name: nginx-backend
+    finally:
+    # If a step above fails, remove all finalizers so that the cleanup can delete the CatSet.
+    # When the steps pass, the CatSet is already gone and the script does nothing.
+    - script:
+        content: |
+          if kubectl get catset nginx-backend -n "$NAMESPACE" >/dev/null 2>&1; then
+            kubectl patch catset nginx-backend -n "$NAMESPACE" --type=merge \
+              -p '{"metadata":{"finalizers":[]}}' || true
+          fi
