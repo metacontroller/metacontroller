@@ -107,16 +107,16 @@ func ChildIsUpToDate(
 	}
 	cacheKey := lastUpdateCacheKey(client, sanitized)
 	entry, ok := lastUpdatedCache.Load(cacheKey)
-	if ok && entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash) {
+	if ok && entry.liveMatch && entry.method == method && lastUpdatedCache.entryMatches(cacheKey, entry, observed, desiredHash, applyOptions.FieldManager) {
 		return true, nil
 	}
 	if !dryRun {
 		return false, nil
 	}
 
-	equal, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
+	result, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
 	keep := apierrors.IsInvalid(err) && isRecreateMethod(method) && desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash)
-	if ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash) && dryRunNeedsApply(method, equal, err, keep) {
+	if ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash, applyOptions.FieldManager) && dryRunNeedsApply(method, result, err, keep) {
 		// The entry is from a sync that did not apply, for example after a
 		// Forbidden dry-run. Such an entry stops ServerSideApply.Apply until
 		// the child or the desired child changes. Now the dry-run gives a
@@ -125,7 +125,7 @@ func ChildIsUpToDate(
 		// examines the child again. Keep applied, the UID, and the hash.
 		// The rule of issue 1376 uses them if a later dry-run returns
 		// Invalid.
-		lastUpdatedCache.set(cacheKey, entry.method, entry.hash, noMatchGeneration, "", entry.uid, entry.applied, false)
+		lastUpdatedCache.set(cacheKey, entry.method, entry.hash, noMatchGeneration, "", entry.uid, entry.ownedFieldsHash, entry.applied, false)
 	}
 	if keep {
 		// ServerSideApply.Apply keeps such a child for the Recreate
@@ -134,7 +134,7 @@ func ChildIsUpToDate(
 		// that Apply does not change.
 		return true, nil
 	}
-	return equal, err
+	return result.equal, err
 }
 
 // noMatchGeneration is a generation that no child has. A cache entry with
@@ -145,10 +145,13 @@ const noMatchGeneration = -1
 // dryRunNeedsApply returns true if ServerSideApply.Apply changes the child
 // after this result of the dry-run. The dry-run succeeded with a diff, or it
 // returned Invalid for a Recreate method and Apply does not keep the child.
-// Then Apply recreates the child.
-func dryRunNeedsApply(method v1alpha1.ChildUpdateMethod, equal bool, err error, keep bool) bool {
+// Then Apply recreates the child. For a Recreate method, an equal dry-run
+// needs Apply only if it changes the managedFields entry of Metacontroller.
+// Then Apply applies the desired child in place, so that Metacontroller owns
+// all fields of the desired child (ssaRecreateApply).
+func dryRunNeedsApply(method v1alpha1.ChildUpdateMethod, result ssaDryRunResult, err error, keep bool) bool {
 	if err == nil {
-		return !equal
+		return !result.equal || (isRecreateMethod(method) && result.ownershipChanges)
 	}
 	return apierrors.IsInvalid(err) && isRecreateMethod(method) && !keep
 }

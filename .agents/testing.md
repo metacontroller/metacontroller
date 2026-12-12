@@ -84,7 +84,8 @@ garbage collector does not delete objects. A deleted namespace stays in the
 Suites, one directory each:
 `composite`, `decorator`, `composite_with_auth`, `decorator_with_auth`,
 `composite_with_target_label_selector`, `decorator_with_target_label_selector`,
-`composite_server_side_apply` (the `server-side-apply` apply strategy).
+`composite_server_side_apply`, `decorator_server_side_apply` (the
+`server-side-apply` apply strategy).
 
 Framework files in `test/integration/framework/`:
 
@@ -98,6 +99,7 @@ Framework files in `test/integration/framework/`:
 | `secret.go` | Secrets for the authorization suites |
 | `finalizer.go` | `RunFinalizerCleanupOnDelete`, `RunFinalizerCleanupNotInOperation`; shared tests for the two controller kinds |
 | `rolling_update.go` | `RunCompositeRollingUpdate`: a rolling update of three namespaced children. The `composite` and `composite_server_side_apply` suites share it. |
+| `owned_field_drift.go` | `RunOwnedFieldDrift`: another client changes a label that Metacontroller applied with server-side apply. Metacontroller must set the label back (issue 1393). The two server-side apply suites share it. |
 | `spec_change.go` | `RunSpecChangeCleanup`: the end-to-end test of the cleanup after a change of the parent resource. Both controller kinds share it. The unit tests in `pkg/controller/common/finalizer` and in the two `metacontroller_test.go` files cover the other rules. |
 
 Pattern for a new test (see `test/integration/composite/composite_v2_test.go`):

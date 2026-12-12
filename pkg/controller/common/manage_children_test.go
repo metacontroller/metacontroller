@@ -31,6 +31,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -121,12 +122,57 @@ func TestCacheEntryMatches(t *testing.T) {
 	const someResourceVersion = "rv-1"
 	const someGeneration int64 = 3
 
-	makeObserved := func(uid string, generation int64, resourceVersion string) *unstructured.Unstructured {
+	const fieldManager = "metacontroller"
+	ownedFields := `{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:key":{}}}`
+	makeEntry := func(manager string, operation metav1.ManagedFieldsOperationType, subresource, fields string) metav1.ManagedFieldsEntry {
+		return metav1.ManagedFieldsEntry{
+			Manager:     manager,
+			Operation:   operation,
+			Subresource: subresource,
+			FieldsType:  "FieldsV1",
+			FieldsV1:    metav1.NewFieldsV1(fields),
+		}
+	}
+	ownEntry := makeEntry(fieldManager, metav1.ManagedFieldsOperationApply, "", ownedFields)
+	otherEntry := makeEntry("kubectl", metav1.ManagedFieldsOperationUpdate, "", `{"f:metadata":{"f:annotations":{"f:note":{}}}}`)
+	makeObserved := func(uid string, generation int64, resourceVersion string, managedFields ...metav1.ManagedFieldsEntry) *unstructured.Unstructured {
 		obj := NewDefaultUnstructured()
 		obj.SetUID(types.UID(uid))
 		obj.SetGeneration(generation)
 		obj.SetResourceVersion(resourceVersion)
+		obj.SetManagedFields(managedFields)
 		return obj
+	}
+	ownedHash := ownedFieldsHash(makeObserved(someUID, someGeneration, someResourceVersion, ownEntry), fieldManager)
+	metadataEntry := makeEntry(fieldManager, metav1.ManagedFieldsOperationApply, "",
+		`{"f:metadata":{"f:annotations":{"f:note":{}},"f:labels":{".":{},"f:app":{}}},"f:spec":{"f:key":{}}}`)
+	makeObservedWithMetadata := func(labels, annotations map[string]string) *unstructured.Unstructured {
+		// A real change of the child gives a new resourceVersion.
+		obj := makeObserved(someUID, someGeneration, "rv-2", metadataEntry)
+		obj.SetLabels(labels)
+		obj.SetAnnotations(annotations)
+		return obj
+	}
+	metadataHash := ownedFieldsHash(makeObservedWithMetadata(
+		map[string]string{"app": "desired", "other": "x"}, map[string]string{"note": "desired"}), fieldManager)
+	emptyLabelHash := ownedFieldsHash(makeObservedWithMetadata(map[string]string{"app": ""}, map[string]string{"note": "desired"}), fieldManager)
+	dottedEntry := makeEntry(fieldManager, metav1.ManagedFieldsOperationApply, "",
+		`{"f:metadata":{"f:labels":{"f:app.kubernetes.io/name":{}}}}`)
+	makeObservedWithDottedLabel := func(value string) *unstructured.Unstructured {
+		// A real change of the child gives a new resourceVersion.
+		obj := makeObserved(someUID, someGeneration, "rv-2", dottedEntry)
+		obj.SetLabels(map[string]string{"app.kubernetes.io/name": value})
+		return obj
+	}
+	dottedHash := ownedFieldsHash(makeObservedWithDottedLabel("desired"), fieldManager)
+	entryWithOwnedHash := func(hash uint64) *lastUpdate {
+		return &lastUpdate{
+			hash:               someHash,
+			resourcegeneration: someGeneration,
+			resourceversion:    someResourceVersion,
+			uid:                someUID,
+			ownedFieldsHash:    hash,
+		}
 	}
 
 	matchingCache := &lastUpdate{
@@ -229,11 +275,146 @@ func TestCacheEntryMatches(t *testing.T) {
 			desiredHash: someHash,
 			wantMatch:   true,
 		},
+		{
+			name: "another client took over a field of our apply entry → no match",
+			cachedEntry: &lastUpdate{
+				hash:               someHash,
+				resourcegeneration: someGeneration,
+				resourceversion:    someResourceVersion,
+				uid:                someUID,
+				ownedFieldsHash:    ownedHash,
+			},
+			observed: makeObserved(someUID, someGeneration, "rv-2",
+				makeEntry(fieldManager, metav1.ManagedFieldsOperationApply, "", `{"f:spec":{"f:key":{}}}`),
+				makeEntry("kubectl", metav1.ManagedFieldsOperationUpdate, "", `{"f:metadata":{"f:labels":{"f:app":{}}}}`)),
+			desiredHash: someHash,
+			wantMatch:   false,
+		},
+		{
+			name: "our apply entry was removed → no match",
+			cachedEntry: &lastUpdate{
+				hash:               someHash,
+				resourcegeneration: someGeneration,
+				resourceversion:    someResourceVersion,
+				uid:                someUID,
+				ownedFieldsHash:    ownedHash,
+			},
+			observed:    makeObserved(someUID, someGeneration, "rv-2", otherEntry),
+			desiredHash: someHash,
+			wantMatch:   false,
+		},
+		{
+			name: "another manager's entry changed, our entry unchanged → match",
+			cachedEntry: &lastUpdate{
+				hash:               someHash,
+				resourcegeneration: someGeneration,
+				resourceversion:    someResourceVersion,
+				uid:                someUID,
+				ownedFieldsHash:    ownedHash,
+			},
+			observed:    makeObserved(someUID, someGeneration, "rv-2", ownEntry, otherEntry),
+			desiredHash: someHash,
+			wantMatch:   true,
+		},
+		{
+			name: "resourceVersion changed, same generation, our entry unchanged → match",
+			cachedEntry: &lastUpdate{
+				hash:               someHash,
+				resourcegeneration: someGeneration,
+				resourceversion:    "rv-old",
+				uid:                someUID,
+				ownedFieldsHash:    ownedHash,
+			},
+			observed:    makeObserved(someUID, someGeneration, someResourceVersion, ownEntry),
+			desiredHash: someHash,
+			wantMatch:   true,
+		},
+		{
+			name: "our entry missing at store and at check → match",
+			cachedEntry: &lastUpdate{
+				hash:               someHash,
+				resourcegeneration: someGeneration,
+				resourceversion:    someResourceVersion,
+				uid:                someUID,
+			},
+			observed:    makeObserved(someUID, someGeneration, "rv-2", otherEntry),
+			desiredHash: someHash,
+			wantMatch:   true,
+		},
+		{
+			name: "entry of our manager with Update operation or subresource is ignored → match",
+			cachedEntry: &lastUpdate{
+				hash:               someHash,
+				resourcegeneration: someGeneration,
+				resourceversion:    someResourceVersion,
+				uid:                someUID,
+				ownedFieldsHash:    ownedHash,
+			},
+			observed: makeObserved(someUID, someGeneration, "rv-2",
+				makeEntry(fieldManager, metav1.ManagedFieldsOperationUpdate, "", `{"f:metadata":{"f:annotations":{"f:x":{}}}}`),
+				makeEntry(fieldManager, metav1.ManagedFieldsOperationApply, "status", `{"f:status":{"f:ready":{}}}`),
+				ownEntry),
+			desiredHash: someHash,
+			wantMatch:   true,
+		},
+		{
+			name:        "value of an owned label changed, same managedFields → no match",
+			cachedEntry: entryWithOwnedHash(metadataHash),
+			observed: makeObservedWithMetadata(
+				map[string]string{"app": "webhook", "other": "x"}, map[string]string{"note": "desired"}),
+			desiredHash: someHash,
+			wantMatch:   false,
+		},
+		{
+			name:        "value of a label that we do not own changed → match",
+			cachedEntry: entryWithOwnedHash(metadataHash),
+			observed: makeObservedWithMetadata(
+				map[string]string{"app": "desired", "other": "y"}, map[string]string{"note": "desired"}),
+			desiredHash: someHash,
+			wantMatch:   true,
+		},
+		{
+			name:        "value of an owned annotation changed, same managedFields → no match",
+			cachedEntry: entryWithOwnedHash(metadataHash),
+			observed: makeObservedWithMetadata(
+				map[string]string{"app": "desired", "other": "x"}, map[string]string{"note": "webhook"}),
+			desiredHash: someHash,
+			wantMatch:   false,
+		},
+		{
+			name:        "value of an owned label with dots and a slash changed → no match",
+			cachedEntry: entryWithOwnedHash(dottedHash),
+			observed:    makeObservedWithDottedLabel("webhook"),
+			desiredHash: someHash,
+			wantMatch:   false,
+		},
+		{
+			name:        "owned label with dots and a slash unchanged → match",
+			cachedEntry: entryWithOwnedHash(dottedHash),
+			observed:    makeObservedWithDottedLabel("desired"),
+			desiredHash: someHash,
+			wantMatch:   true,
+		},
+		{
+			name:        "entry of our manager without fieldsV1 is ignored → match",
+			cachedEntry: entryWithOwnedHash(0),
+			observed: makeObserved(someUID, someGeneration, someResourceVersion,
+				metav1.ManagedFieldsEntry{Manager: fieldManager, Operation: metav1.ManagedFieldsOperationApply}),
+			desiredHash: someHash,
+			wantMatch:   true,
+		},
+		{
+			name:        "owned label with an empty value removed, same managedFields → no match",
+			cachedEntry: entryWithOwnedHash(emptyLabelHash),
+			observed:    makeObservedWithMetadata(nil, map[string]string{"note": "desired"}),
+			desiredHash: someHash,
+			wantMatch:   false,
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := cacheEntryMatches(tt.cachedEntry, tt.observed, tt.desiredHash)
+			got := cacheEntryMatches(tt.cachedEntry, tt.observed, tt.desiredHash, fieldManager)
 			if got != tt.wantMatch {
 				t.Errorf("cacheEntryMatches() = %v, want %v", got, tt.wantMatch)
 			}

@@ -33,32 +33,83 @@ import (
 	"k8s.io/utils/ptr"
 )
 
+// ssaDryRunResult is the result of ssaDryRunMatches.
+type ssaDryRunResult struct {
+	// equal is true if the apply does not change the values of the child.
+	// The comparison ignores the managedFields.
+	equal bool
+	// ownershipChanges is true if the apply changes the managedFields entry
+	// of Metacontroller. For example, Metacontroller becomes an owner of a
+	// field that another field manager set to the desired value.
+	ownershipChanges bool
+}
+
 // ssaDryRunMatches sends desired as a server-side apply dry-run request. It
-// returns true if the result is equal to observed. The result is the object
-// that the API server writes after defaults and normalization.
+// compares the result with observed. The result is the object that the API
+// server writes after defaults and normalization. The result also contains
+// the managedFields that the API server writes.
 //
 // The request contains the resourceVersion of observed. The API server uses
 // it as a precondition. If the object changed after we read it, the API
 // server returns a Conflict error, and the function returns that error.
-func ssaDryRunMatches(ctx context.Context, client *dynamicclientset.ResourceClient, fieldManager string, observed, desired *unstructured.Unstructured) (bool, error) {
+func ssaDryRunMatches(ctx context.Context, client *dynamicclientset.ResourceClient, fieldManager string, observed, desired *unstructured.Unstructured) (ssaDryRunResult, error) {
+	dryRunPatched, err := ssaApplyWithPrecondition(ctx, client, fieldManager, observed, desired, []string{metav1.DryRunAll})
+	if err != nil {
+		return ssaDryRunResult{}, err
+	}
+	if observed.GetUID() != dryRunPatched.GetUID() {
+		return ssaDryRunResult{}, fmt.Errorf("UID changed during dry run for server-side apply, expected UID %s but got UID %s", observed.GetUID(), dryRunPatched.GetUID())
+	}
+	return ssaDryRunResult{
+		equal:            DeepEqual(sanitizeForSSACompare(dryRunPatched).UnstructuredContent(), sanitizeForSSACompare(observed).UnstructuredContent()),
+		ownershipChanges: ownedFieldsHash(dryRunPatched, fieldManager) != ownedFieldsHash(observed, fieldManager),
+	}, nil
+}
+
+// ssaApplyWithPrecondition sends desired as a forced server-side apply request
+// with the resourceVersion of observed. The API server uses the
+// resourceVersion as a precondition. If the object changed after we read it,
+// the API server returns a Conflict error. Set dryRun to []string{"All"} for a
+// dry-run request, or to nil for a real request.
+func ssaApplyWithPrecondition(ctx context.Context, client *dynamicclientset.ResourceClient, fieldManager string, observed, desired *unstructured.Unstructured, dryRun []string) (*unstructured.Unstructured, error) {
 	withPrecondition := desired.DeepCopy()
 	withPrecondition.SetResourceVersion(observed.GetResourceVersion())
 	data, err := json.Marshal(withPrecondition)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	dryRunPatched, err := client.Namespace(observed.GetNamespace()).Patch(ctx, observed.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
+	return client.Namespace(observed.GetNamespace()).Patch(ctx, observed.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
 		FieldManager: fieldManager,
 		Force:        ptr.To(true),
-		DryRun:       []string{metav1.DryRunAll},
+		DryRun:       dryRun,
 	})
+}
+
+// ssaApplyUnchanged applies desired to the child after an equal dry run.
+// The dry run shows that the apply does not change the values of the child.
+// Usually the apply changes only the managedFields. The admission webhooks
+// run again for the apply, and they can change the child. The apply can also
+// remove a field that only Metacontroller owns and that desired does not
+// contain, for example the last-applied annotation. Another field manager can own a
+// field that already has the desired value. The apply makes Metacontroller an
+// owner of this field. Then the managedFields entry of Metacontroller contains
+// all fields of the desired child. Thus cacheEntryMatches finds a later change
+// of such a field by another client. See issue 1393.
+//
+// The request has the resourceVersion of observed as a precondition. Thus the
+// apply has the same input as the dry run. If another client changed the
+// child after the dry run, the API server returns a Conflict error.
+//
+// If the apply fails, the function returns the error. The caller keeps the
+// child after a Forbidden, BadRequest, or Invalid error. For each other error,
+// Metacontroller stores no cache entry. The work queue then tries the sync
+// again after a delay.
+func ssaApplyUnchanged(ctx context.Context, client *dynamicclientset.ResourceClient, fieldManager string, observed, desired *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	patched, err := ssaApplyWithPrecondition(ctx, client, fieldManager, observed, desired, nil)
 	if err != nil {
-		return false, err
+		return nil, fmt.Errorf("server-side apply of the unchanged child failed: %w", err)
 	}
-	if observed.GetUID() != dryRunPatched.GetUID() {
-		return false, fmt.Errorf("UID changed during dry run for server-side apply, expected UID %s but got UID %s", observed.GetUID(), dryRunPatched.GetUID())
-	}
-	return DeepEqual(sanitizeForSSACompare(dryRunPatched).UnstructuredContent(), sanitizeForSSACompare(observed).UnstructuredContent()), nil
+	return patched, nil
 }
 
 // ssaRecreateDecision tells ServerSideApply what to do with an existing child
@@ -71,6 +122,12 @@ const (
 	// For example, the desired child or the generation of the child changes.
 	// See cacheEntryMatches.
 	ssaRecreateKeep ssaRecreateDecision = iota
+	// ssaRecreateApply keeps the child and applies the desired child in
+	// place. The update dry run shows that the apply does not change the
+	// values of the child. Usually the apply changes only the managedFields
+	// of Metacontroller. Then Metacontroller stores a cache entry from the
+	// result. See ssaApplyUnchanged.
+	ssaRecreateApply
 	// ssaRecreateKeepNotApplied keeps the child, which does not have the
 	// desired child. The cache entry records this, so that a later Invalid
 	// dry run does not keep the child without the create dry run.
@@ -85,7 +142,10 @@ const (
 // request does not change the object.
 //
 // The first request is an update of the child. If the result is equal to the
-// child, Metacontroller keeps the child.
+// child, Metacontroller keeps the child. If the result also changes the
+// managedFields entry of Metacontroller, Metacontroller applies the desired
+// child in place. This apply changes only the managedFields. If the entry
+// does not change, Metacontroller sends no apply.
 //
 // The second request is a create of the desired child. It is necessary
 // because the update dry run can pass when a create fails. The update merges
@@ -107,9 +167,14 @@ const (
 // must not store a cache entry. The work queue then tries the sync again
 // after a delay.
 func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperation, desiredUnchanged bool) (ssaRecreateDecision, error) {
-	equal, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
+	result, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
 	switch {
-	case err == nil && equal:
+	case err == nil && result.equal && result.ownershipChanges:
+		logging.Logger.Info("Skipping delete and recreate, no changes detected in dry run, applying in place to take ownership", "parent", op.parent, "child", op.desired)
+		return ssaRecreateApply, nil
+	case err == nil && result.equal:
+		// Metacontroller already owns the fields of the desired child. An
+		// apply does not change the child.
 		logging.Logger.Info("Skipping delete and recreate, no changes detected in dry run", "parent", op.parent, "child", op.desired)
 		return ssaRecreateKeep, nil
 	case err == nil:
@@ -151,11 +216,16 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 }
 
 // desiredUnchangedSinceLastApply returns true if the cache entry of the child
-// has the UID of observed and the hash of the desired child, and the child
-// has this desired child. Metacontroller stores such an entry after it creates
-// or applies the child, or after a dry run that does not change the child. An
-// entry after a rejected dry run or for the OnDelete method does not count,
-// because the child does not have the desired child. The cache is in memory.
+// has the UID of observed and the hash of the desired child, and the entry
+// has applied. storeState in ServerSideApply.Apply stores such an entry. It
+// does this after a create or an apply of the child. It also does this after
+// a recreate decision that keeps the child (ssaRecreateKeep), and after an
+// in-place apply (ssaRecreateApply) that admission rejects. In these cases,
+// the values of the child match the desired child, or the Invalid dry run of
+// issue 1376 kept the child. An entry after a rejected dry run
+// (ssaRecreateKeepNotApplied) or for the OnDelete method does not count,
+// because the child does not have the desired child.
+// The cache is in memory.
 // After a restart of Metacontroller, the function returns false until
 // Metacontroller stores a new entry.
 func desiredUnchangedSinceLastApply(cache *LastUpdateCache, key string, observed *unstructured.Unstructured, desiredHash uint64) bool {
