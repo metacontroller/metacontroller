@@ -2370,6 +2370,67 @@ these values:</p>
 <tr><td><code>RollingRecreate</code></td><td>Delete each child that differs from the desired state, one at a time, and recreate each child before moving on to the next one. Pause the rollout if at any time one of the children that have already been updated fails one or more <a href="api/compositecontroller.html#child-update-status-checks">status checks</a>.</td></tr>
 <tr><td><code>RollingInPlace</code></td><td>Update each child that differs from the desired state, one at a time. Pause the rollout if at any time one of the children that have already been updated fails one or more <a href="api/compositecontroller.html#child-update-status-checks">status checks</a>.</td></tr>
 </tbody></table>
+<p>If a child resource uses a rolling update method, Metacontroller sets the
+condition <code>Updated</code> in the parent status at each sync that manages the
+rolling children. This also applies after a rollout is complete.</p>
+<p>Metacontroller does not manage the children of a parent that is being deleted
+in these cases:</p>
+<ul>
+<li>The parent does not have the finalizer of Metacontroller.</li>
+<li>The parent has a finalizer of the garbage collector.</li>
+</ul>
+<p>In these cases, Metacontroller does not set the condition. The parent status
+comes from the hook response only. If the finalize hook is enabled, this is
+the response of the finalize hook. Otherwise, it is the response of the sync
+hook.</p>
+<p>The condition is <code>True</code> with reason <code>OnLatestRevision</code> only when all of these
+statements are true:</p>
+<ul>
+<li>Metacontroller observes every rolling child. Metacontroller does not
+observe a child that is not in its cache.</li>
+<li>Every rolling child is up to date with the latest revision. The apply
+strategy decides this. Usually the child must match the desired state.
+With server-side apply, the <code>RollingRecreate</code> method can keep a child that
+does not match. This occurs when the dry-run request for the child returns
+an Invalid error, and the desired child did not change since the last
+successful create or apply. For example, the API server rejects an
+immutable field change, or an admission webhook rejects the request with
+an Invalid error. Such a child counts as up to date. Refer to
+<a href="api/apply.html#recreate-update-methods-with-server-side-apply">Recreate Update Methods with Server-Side Apply</a>.</li>
+<li>No rolling child is being deleted.</li>
+<li>Each <code>RollingInPlace</code> child that reports <code>status.observedGeneration</code> as an
+integer has observed its current <code>metadata.generation</code>. Metacontroller
+ignores a value that is not an integer. A custom resource can have no
+status subresource. If such a resource sets <code>status.observedGeneration</code>, it
+can never pass this check, because a status write also increments
+<code>metadata.generation</code>. Do not set
+<code>status.observedGeneration</code> in such a resource. Use the status checks
+instead.</li>
+<li>Every rolling child passes the <a href="api/compositecontroller.html#child-update-status-checks">status checks</a>.</li>
+</ul>
+<p>Otherwise, the condition is <code>False</code>. The reason is <code>RolloutProgressing</code>
+or <code>RolloutWaiting</code>. After a rollout is complete, a rolling child can fail
+one of these checks. Then the condition changes to <code>False</code> with reason
+<code>RolloutWaiting</code>. For example, a rolling child fails a status check, or a
+rolling child is missing.</p>
+<p>With server-side apply, the check can send a dry-run request for a child.
+If this request fails, the condition is also <code>False</code> with reason
+<code>RolloutWaiting</code>, except in the <code>RollingRecreate</code> case above. Metacontroller
+then syncs the parent again after a delay. In the <code>RollingRecreate</code> case, a
+child with an Invalid dry-run error can count as up to date. The message of
+the condition names the child, but it does not contain the error. The error
+text can change at each request, and a new message changes the parent status
+at each sync. Metacontroller writes the error to its log.</p>
+<p>If the condition has <code>lastTransitionTime</code>, Metacontroller sets it to the
+current time only when the status of the condition changes. It compares the
+status with the condition in the stored parent, not with the condition in the
+hook response. If the stored parent does not have the condition, Metacontroller
+compares the status with the condition in the hook response.</p>
+<p>These checks apply to the rolling children that the latest revision desires.
+These are the children in the latest hook response. A child that the
+latest hook response does not return is not in the desired state. An
+example is a child that a scale-down removes. Such a child does not keep the
+condition <code>False</code> while it is being deleted.</p>
 <h3 id="child-update-status-checks"><a class="header" href="#child-update-status-checks">Child Update Status Checks</a></h3>
 <p>Within each <code>updateStrategy</code>, the <code>statusChecks</code> field has the following subfields:</p>
 <table><thead><tr><th>Field</th><th>Description</th></tr></thead><tbody>
