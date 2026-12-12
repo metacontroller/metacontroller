@@ -259,7 +259,9 @@ in these cases:
 - The parent has a finalizer of the garbage collector.
 
 In these cases, Metacontroller does not set the condition. The parent status
-comes from the sync hook only.
+comes from the hook response only. If the finalize hook is enabled, this is
+the response of the finalize hook. Otherwise, it is the response of the sync
+hook.
 
 The condition is `True` with reason `OnLatestRevision` only when all of these
 statements are true:
@@ -299,8 +301,8 @@ then syncs the parent again after a delay. In the `RollingRecreate` case, a
 child with an Invalid dry-run error can count as up to date.
 
 These checks apply to the rolling children that the latest revision desires.
-These are the children in the latest sync hook response. A child that the
-latest sync hook response does not return is not in the desired state. An
+These are the children in the latest hook response. A child that the
+latest hook response does not return is not in the desired state. An
 example is a child that a scale-down removes. Such a child does not keep the
 condition `False` while it is being deleted.
 
