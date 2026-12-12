@@ -534,6 +534,8 @@ func TestServerSideApply_whenRecreateAndDryRunIsInvalidAndDesiredChildIsUnchange
 		return nil, newInvalid(desired.GetName(), "field is immutable")
 	}
 	f.createErr = newAlreadyExists(desired.GetName())
+	patchesBefore := f.patchCount
+	dryRunsBefore := f.dryRunCount
 
 	err := applyRecreate(t, f, parent, changed, desired.DeepCopy())
 
@@ -545,6 +547,9 @@ func TestServerSideApply_whenRecreateAndDryRunIsInvalidAndDesiredChildIsUnchange
 	}
 	if f.createCount != 0 {
 		t.Errorf("expected no create dry-run request, got %d", f.createCount)
+	}
+	if f.patchCount-patchesBefore != 1 || f.dryRunCount-dryRunsBefore != 1 {
+		t.Errorf("expected only 1 dry-run patch and no apply, got %d patches and %d dry runs", f.patchCount-patchesBefore, f.dryRunCount-dryRunsBefore)
 	}
 	entry := lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired))
 	if entry == nil || entry.resourcegeneration != 2 {
@@ -881,5 +886,104 @@ func TestServerSideApply_whenOwnedFieldTakenOver_appliesAgain(t *testing.T) {
 
 	if f.patchCount != 2 {
 		t.Errorf("expected an apply patch after another client took over an owned field, got %d patches", f.patchCount)
+	}
+}
+
+// The update dry run does not change the values of the child. Another field
+// manager owns a label that already has the desired value. Apply must keep the
+// child and apply the desired child in place, so that Metacontroller owns the
+// label. The cache entry must come from the result of this apply. See issue
+// 1393.
+func TestServerSideApply_whenRecreateAndDryRunIsEqual_appliesInPlaceAndStoresCacheEntry(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-equal-apply", "value")
+	desired.SetLabels(map[string]string{"app": "desired"})
+	observed := newObservedChild(parent, desired, 1)
+	observed.SetManagedFields([]metav1.ManagedFieldsEntry{
+		{
+			Manager:   ssaTestOptions.FieldManager,
+			Operation: metav1.ManagedFieldsOperationApply,
+			FieldsV1:  metav1.NewFieldsV1(`{"f:spec":{"f:key":{}}}`),
+		},
+		{
+			Manager:   "kubectl",
+			Operation: metav1.ManagedFieldsOperationUpdate,
+			FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}}}`),
+		},
+	})
+	patched := observed.DeepCopy()
+	patched.SetResourceVersion("11")
+	patched.SetManagedFields([]metav1.ManagedFieldsEntry{{
+		Manager:   ssaTestOptions.FieldManager,
+		Operation: metav1.ManagedFieldsOperationApply,
+		FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:key":{}}}`),
+	}})
+	var realPatch []byte
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		if f.patchCount > f.dryRunCount {
+			realPatch = f.lastPatch
+			return patched.DeepCopy(), nil
+		}
+		return observed.DeepCopy(), nil
+	}
+	cleanupCacheEntry(t, f.client, desired)
+
+	err := applyRecreate(t, f, parent, observed, desired.DeepCopy())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.dryRunCount != 1 || f.patchCount != 2 {
+		t.Errorf("expected 1 dry-run patch and 1 apply patch, got %d patches and %d dry runs", f.patchCount, f.dryRunCount)
+	}
+	if f.deleted || f.createCount != 0 {
+		t.Errorf("expected no delete and no create dry run, got deleted=%v creates=%d", f.deleted, f.createCount)
+	}
+	sent := &unstructured.Unstructured{}
+	if err := sent.UnmarshalJSON(realPatch); err != nil {
+		t.Fatal(err)
+	}
+	if sent.GetResourceVersion() != observed.GetResourceVersion() {
+		t.Errorf("expected resourceVersion %q as a precondition in the apply, got %q", observed.GetResourceVersion(), sent.GetResourceVersion())
+	}
+	entry := lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired))
+	if entry == nil {
+		t.Fatal("expected a cache entry")
+	}
+	if entry.resourceversion != "11" || entry.ownedFieldsHash != ownedFieldsHash(patched, ssaTestOptions.FieldManager) {
+		t.Errorf("expected a cache entry from the apply result, got %+v", entry)
+	}
+	if !entry.applied {
+		t.Error("expected an entry that records the apply")
+	}
+}
+
+// The update dry run does not change the child. Then another client changes
+// the child before the apply in place. Apply must return the Conflict error and
+// must not store a cache entry, so that the work queue tries the sync again.
+func TestServerSideApply_whenRecreateAndApplyInPlaceConflicts_returnsErrorAndStoresNoCacheEntry(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-equal-conflict", "value")
+	observed := newObservedChild(parent, desired, 1)
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		if f.patchCount > f.dryRunCount {
+			return nil, apierrors.NewConflict(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), errors.New("object changed"))
+		}
+		return observed.DeepCopy(), nil
+	}
+	cleanupCacheEntry(t, f.client, desired)
+
+	err := applyRecreate(t, f, parent, observed, desired.DeepCopy())
+
+	if !apierrors.IsConflict(err) {
+		t.Errorf("expected a Conflict error, got %v", err)
+	}
+	if f.deleted {
+		t.Error("expected no delete")
+	}
+	if entry := lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired)); entry != nil {
+		t.Errorf("expected no cache entry, got %+v", entry)
 	}
 }

@@ -302,9 +302,10 @@ type lastUpdate struct {
 	// liveMatch is true if the live child matched the desired child of hash
 	// at resourcegeneration (or at resourceversion if the generation is 0).
 	// Only storeState in ServerSideApply.Apply sets it: after an apply, or
-	// after a recreate decision that keeps the child (ssaRecreateKeep). This
-	// decision also includes the Invalid dry run of issue 1376. Metacontroller
-	// then keeps the child as it is, so the rollout must not wait for it. A
+	// after a recreate decision that keeps the child. An equal dry run gives
+	// an in-place apply (ssaRecreateApply). The Invalid dry run of issue 1376
+	// keeps the child without an apply (ssaRecreateKeep). Metacontroller then
+	// keeps the child as it is, so the rollout must not wait for it. A
 	// sync that does not apply sets liveMatch to false. A rolling update uses
 	// this field. See ChildIsUpToDate.
 	liveMatch bool
@@ -560,6 +561,13 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			switch decision {
 			case ssaRecreateKeep:
 				storeState(op.observed)
+				return nil
+			case ssaRecreateApply:
+				patched, err := ssaApplyUnchanged(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
+				if err != nil {
+					return err
+				}
+				storeState(patched)
 				return nil
 			case ssaRecreateKeepNotApplied:
 				storeNotApplied()

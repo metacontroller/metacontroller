@@ -290,7 +290,13 @@ these steps for each child that exists:
    `resourceVersion` of the observed child. The API server does not save the
    result.
 2. It compares the result of the dry-run with the observed child. If they are
-   equal, Metacontroller does not change the child.
+   equal, Metacontroller does not delete the child. It applies the desired
+   child in place. This server-side apply request also contains the
+   `resourceVersion` of the observed child. It changes only the managed
+   fields. After this apply, the field manager of Metacontroller owns all
+   fields of the desired child. This includes a field that another field
+   manager set to the same value before. Thus Metacontroller finds a later
+   change of such a field by another client.
 3. If they are different, Metacontroller sends a create dry-run request with
    the desired child of this sync. The API server first validates the object.
    Then it runs the validating admission. After that, it examines if the
@@ -305,8 +311,8 @@ these steps for each child that exists:
    the delete.
 
 If the child changes after Metacontroller reads it, the API server returns a
-Conflict error for the dry-run or for the delete. Metacontroller does not
-delete the child. It tries the sync again after a delay.
+Conflict error for the dry-run, for the apply in step 2, or for the delete.
+Metacontroller does not delete the child. It tries the sync again after a delay.
 
 If the update dry-run in step 1 or the delete in step 4 returns a NotFound
 error, Metacontroller tries the sync again after a delay. The child can be
@@ -394,6 +400,8 @@ the desired value:
 - If the field is mutable, the result is different from the observed child.
   Metacontroller deletes the child, and the webhook changes the new child
   again. This can occur again each time the generation of the child changes.
+  It also occurs when another client changes a field that Metacontroller
+  applied.
 - If the field is immutable, the API server returns Invalid. Metacontroller
   keeps the child if the desired child did not change since the last apply.
   After a restart, Metacontroller can recreate the child one time.
