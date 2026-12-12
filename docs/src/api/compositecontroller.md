@@ -276,7 +276,12 @@ statements are true:
 - No rolling child is being deleted.
 - Each `RollingInPlace` child that reports `status.observedGeneration` as an
   integer has observed its current `metadata.generation`. Metacontroller
-  ignores a value that is not an integer.
+  ignores a value that is not an integer. A custom resource can have no
+  status subresource. If such a resource sets `status.observedGeneration`, it
+  can never pass this check, because a status write also increments
+  `metadata.generation`. Do not set
+  `status.observedGeneration` in such a resource. Use the status checks
+  instead.
 - Every rolling child passes the [status checks](#child-update-status-checks).
 
 Otherwise, the condition is `False`. The reason is `RolloutProgressing`
@@ -285,9 +290,11 @@ one of these checks. Then the condition changes to `False` with reason
 `RolloutWaiting`. For example, a rolling child fails a status check, or a
 rolling child is missing.
 
-With server-side apply, the check can send a dry-run request for a child. If
-this request fails, the condition is also `False` with reason
-`RolloutWaiting`. Metacontroller then syncs the parent again after a delay.
+With server-side apply, the check can send a dry-run request for a child.
+If this request fails, the condition is also `False` with reason
+`RolloutWaiting`, except in the `RollingRecreate` case above. Metacontroller
+then syncs the parent again after a delay. In the `RollingRecreate` case, a
+child with an Invalid dry-run error can count as up to date.
 
 These checks apply to the rolling children that the latest revision desires.
 These are the children in the latest sync hook response. A child that the
