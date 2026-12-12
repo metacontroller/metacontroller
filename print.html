@@ -2379,10 +2379,10 @@ in these cases:</p>
 <li>The parent does not have the finalizer of Metacontroller.</li>
 <li>The parent has a finalizer of the garbage collector.</li>
 </ul>
-<p>In these cases, Metacontroller does not set the condition. The parent status
-comes from the hook response only. If the finalize hook is enabled, this is
-the response of the finalize hook. Otherwise, it is the response of the sync
-hook.</p>
+<p>In these cases, Metacontroller does not set the condition. The condition comes
+from the hook response only. If the finalize hook is enabled, this is the
+response of the finalize hook. Otherwise, it is the response of the sync hook.
+Metacontroller still sets <code>status.observedGeneration</code>, as at each sync.</p>
 <p>The condition is <code>True</code> with reason <code>OnLatestRevision</code> only when all of these
 statements are true:</p>
 <ul>
