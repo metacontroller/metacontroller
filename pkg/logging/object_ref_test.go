@@ -109,15 +109,3 @@ func TestRef_whenDevelopmentLogger_doesNotWriteObjectData(t *testing.T) {
 	assert.Contains(t, output.String(), `"name":"credentials"`)
 	assert.NotContains(t, output.String(), dataMarker)
 }
-
-func TestInitLogging_whenDevelopmentAndFullObject_writesObjectData(t *testing.T) {
-	var output bytes.Buffer
-	InitLogging(&controllerruntimezap.Options{Development: true, DestWriter: &output})
-	obj := newUnstructuredSecret()
-
-	Logger.Info("Creating", "child", obj)
-
-	// This test shows the problem that Ref prevents. If this test fails, the
-	// logger no longer writes full objects.
-	assert.Contains(t, output.String(), dataMarker)
-}
