@@ -1,3 +1,10 @@
+## [4.22.5](https://github.com/metacontroller/metacontroller/compare/v4.22.4...v4.22.5) (2026-12-12)
+
+
+### Bug Fixes
+
+* **ssa:** [#1037](https://github.com/metacontroller/metacontroller/issues/1037) - detect updated children in a rolling update with server-side apply ([#1368](https://github.com/metacontroller/metacontroller/issues/1368)) ([7b5350a](https://github.com/metacontroller/metacontroller/commit/7b5350ad62dcffaac2cfe63e252491eee399d7e1)) — @grzesuav
+
 ## [4.22.4](https://github.com/metacontroller/metacontroller/compare/v4.22.3...v4.22.4) (2026-12-09)
 
 
