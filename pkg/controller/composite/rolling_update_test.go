@@ -520,3 +520,37 @@ func TestSyncRollingUpdate_whenParentIsClusterScopedAndChildIsNamespaced_setsUpd
 		t.Errorf("expected the claim [ns/child], got %v", names)
 	}
 }
+
+// The hook returns a fixed condition Updated=True with lastTransitionTime.
+// The stored parent has Updated=False, and the rollout still waits. The
+// condition must keep the stored lastTransitionTime. Otherwise, each sync
+// gives a new time and a new status update.
+func TestSyncRollingUpdate_whenHookReturnsOtherUpdatedStatus_keepsStoredLastTransitionTime(t *testing.T) {
+	strategy := &v1alpha1.CompositeControllerChildUpdateStrategy{Method: v1alpha1.ChildUpdateRollingRecreate}
+	pc, revisions, observed := newLastChildRollout(t, strategy, func(child *unstructured.Unstructured) *unstructured.Unstructured {
+		now := metav1.Now()
+		child.SetDeletionTimestamp(&now)
+		return child
+	})
+	revisions[0].syncResult.Status = map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{"type": updatedConditionType, "status": "True", "lastTransitionTime": "2026-01-01T00:00:00Z"},
+		},
+	}
+	revisions[0].parent.Object["status"] = map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{"type": updatedConditionType, "status": "False", "lastTransitionTime": "2026-01-02T00:00:00Z"},
+		},
+	}
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	conditions := revisions[0].syncResult.Status["conditions"].([]interface{})
+	got := conditions[0].(map[string]interface{})
+	if got["status"] != "False" || got["lastTransitionTime"] != "2026-01-02T00:00:00Z" {
+		t.Errorf("expected Updated=False with the stored lastTransitionTime 2026-01-02T00:00:00Z, got %v", got)
+	}
+}

@@ -298,7 +298,16 @@ With server-side apply, the check can send a dry-run request for a child.
 If this request fails, the condition is also `False` with reason
 `RolloutWaiting`, except in the `RollingRecreate` case above. Metacontroller
 then syncs the parent again after a delay. In the `RollingRecreate` case, a
-child with an Invalid dry-run error can count as up to date.
+child with an Invalid dry-run error can count as up to date. The message of
+the condition names the child, but it does not contain the error. The error
+text can change at each request, and a new message changes the parent status
+at each sync. Metacontroller writes the error to its log.
+
+If the condition has `lastTransitionTime`, Metacontroller sets it to the
+current time only when the status of the condition changes. It compares the
+status with the condition in the stored parent, not with the condition in the
+hook response. If the stored parent does not have the condition, Metacontroller
+compares the status with the condition in the hook response.
 
 These checks apply to the rolling children that the latest revision desires.
 These are the children in the latest hook response. A child that the

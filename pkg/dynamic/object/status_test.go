@@ -109,3 +109,107 @@ func TestSetCondition_whenStatusChanges_setsLastTransitionTime(t *testing.T) {
 		},
 	}, status["conditions"])
 }
+
+// The hook can return a condition that is different from the stored
+// condition. If the stored status does not change, the stored
+// lastTransitionTime stays.
+func TestSetConditionSince_whenStoredStatusIsSame_keepsStoredLastTransitionTime(t *testing.T) {
+	now = func() time.Time { return time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC) }
+	t.Cleanup(func() { now = time.Now })
+	status := map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{"type": "Updated", "status": "True", "lastTransitionTime": "2026-01-01T00:00:00Z"},
+		},
+	}
+	stored := map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{"type": "Updated", "status": "False", "lastTransitionTime": "2026-01-02T00:00:00Z"},
+		},
+	}
+
+	err := SetConditionSince(status, stored, &StatusCondition{Type: "Updated", Status: "False", Reason: "RolloutWaiting"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []interface{}{
+		map[string]interface{}{
+			"type":               "Updated",
+			"status":             "False",
+			"reason":             "RolloutWaiting",
+			"lastTransitionTime": "2026-01-02T00:00:00Z",
+		},
+	}, status["conditions"])
+}
+
+// If the stored status is different, the status changes. The hook can
+// return the new status already, but lastTransitionTime is the current time.
+func TestSetConditionSince_whenStoredStatusIsDifferent_setsLastTransitionTime(t *testing.T) {
+	now = func() time.Time { return time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC) }
+	t.Cleanup(func() { now = time.Now })
+	status := map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{"type": "Updated", "status": "False", "lastTransitionTime": "2026-01-01T00:00:00Z"},
+		},
+	}
+	stored := map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{"type": "Updated", "status": "True", "lastTransitionTime": "2026-01-02T00:00:00Z"},
+		},
+	}
+
+	err := SetConditionSince(status, stored, &StatusCondition{Type: "Updated", Status: "False", Reason: "RolloutWaiting"})
+
+	require.NoError(t, err)
+	assert.Equal(t, "2026-02-03T04:05:06Z", status["conditions"].([]interface{})[0].(map[string]interface{})["lastTransitionTime"])
+}
+
+// The stored condition has the same status, but no lastTransitionTime. The
+// value from the hook stays.
+func TestSetConditionSince_whenStoredConditionHasNoLastTransitionTime_keepsHookValue(t *testing.T) {
+	now = func() time.Time { return time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC) }
+	t.Cleanup(func() { now = time.Now })
+	status := map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{"type": "Updated", "status": "True", "lastTransitionTime": "2026-01-01T00:00:00Z"},
+		},
+	}
+	stored := map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{"type": "Updated", "status": "False"},
+		},
+	}
+
+	err := SetConditionSince(status, stored, &StatusCondition{Type: "Updated", Status: "False"})
+
+	require.NoError(t, err)
+	assert.Equal(t, "2026-01-01T00:00:00Z", status["conditions"].([]interface{})[0].(map[string]interface{})["lastTransitionTime"])
+}
+
+// The stored status has no condition of the type. The function compares the
+// status with the condition in the hook response.
+func TestSetConditionSince_whenStoredHasNoCondition_comparesWithHookCondition(t *testing.T) {
+	now = func() time.Time { return time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC) }
+	t.Cleanup(func() { now = time.Now })
+	stored := map[string]interface{}{
+		"conditions": []interface{}{
+			map[string]interface{}{"type": "Other", "status": "True"},
+		},
+	}
+	for _, tt := range []struct {
+		hookStatus string
+		want       string
+	}{
+		{hookStatus: "False", want: "2026-01-01T00:00:00Z"},
+		{hookStatus: "True", want: "2026-02-03T04:05:06Z"},
+	} {
+		status := map[string]interface{}{
+			"conditions": []interface{}{
+				map[string]interface{}{"type": "Updated", "status": tt.hookStatus, "lastTransitionTime": "2026-01-01T00:00:00Z"},
+			},
+		}
+
+		err := SetConditionSince(status, stored, &StatusCondition{Type: "Updated", Status: "False"})
+
+		require.NoError(t, err)
+		assert.Equal(t, tt.want, status["conditions"].([]interface{})[0].(map[string]interface{})["lastTransitionTime"], "hook status %s", tt.hookStatus)
+	}
+}

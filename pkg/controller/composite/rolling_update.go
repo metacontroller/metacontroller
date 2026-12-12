@@ -75,12 +75,23 @@ func (pc *parentController) rolloutCheckErrorDelay(key string, err error) time.D
 // rollout syncs the parent again after a delay. The delay is short if the
 // error is temporary. See isTemporaryCheckError.
 type childCheckError struct {
-	err error
+	kind string
+	name string
+	err  error
 }
 
 func (e *childCheckError) Error() string { return e.err.Error() }
 
 func (e *childCheckError) Unwrap() error { return e.err }
+
+// cause returns the error of the check without the text that names the
+// child.
+func (e *childCheckError) cause() error {
+	if cause := errors.Unwrap(e.err); cause != nil {
+		return cause
+	}
+	return e.err
+}
 
 // isTemporaryCheckError returns true if a later try of the check can pass
 // soon without a change of the child or of the desired child. Examples are a
@@ -126,12 +137,24 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 	// ManageChildren does not run. For an error that a later try can also
 	// get, for example Forbidden from an admission webhook, use a long delay.
 	// For a temporary error, the delay increases after each error.
+	//
+	// The text of a check error can change at each request, for example the
+	// message of an admission webhook. A new message changes the parent
+	// status, and the status update starts a sync with no delay. Thus the
+	// condition gets a fixed message, and the log gets the error.
 	rolloutWaiting := func(reason error) error {
-		if err := setRolloutWaiting(latest, reason); err != nil {
+		message := reason.Error()
+		var checkErr *childCheckError
+		isCheckErr := errors.As(reason, &checkErr)
+		if isCheckErr {
+			message = fmt.Sprintf("can't check if child %v %v is updated, will try again after a delay", checkErr.kind, checkErr.name)
+			pc.logger.Info("Can't check if child is updated",
+				"parent", parentKey, "kind", checkErr.kind, "name", checkErr.name, "error", checkErr.cause().Error())
+		}
+		if err := setRolloutWaiting(latest, message); err != nil {
 			return err
 		}
-		var checkErr *childCheckError
-		if errors.As(reason, &checkErr) {
+		if isCheckErr {
 			checkFailed = true
 			pc.enqueueParentObjectAfter(latest.parent, pc.rolloutCheckErrorDelay(parentKey, checkErr.err))
 		}
@@ -245,10 +268,7 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 				Reason:  "RolloutProgressing",
 				Message: fmt.Sprintf("updating %v %v", kind, name),
 			}
-			if err := dynamicobject.SetCondition(latest.syncResult.Status, updatedCondition); err != nil {
-				return err
-			}
-			return nil
+			return setUpdatedCondition(latest, updatedCondition)
 		}
 	}
 
@@ -267,22 +287,27 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 		Reason:  "OnLatestRevision",
 		Message: fmt.Sprintf("latest ControllerRevision: %v", latest.revision.Name),
 	}
-	if err := dynamicobject.SetCondition(latest.syncResult.Status, updatedCondition); err != nil {
-		return err
-	}
-	return nil
+	return setUpdatedCondition(latest, updatedCondition)
 }
 
 // setRolloutWaiting sets the condition Updated to False in the status of the
 // latest revision. The message tells what the rollout waits for.
-func setRolloutWaiting(latest *parentRevision, reason error) error {
+func setRolloutWaiting(latest *parentRevision, message string) error {
 	updatedCondition := &dynamicobject.StatusCondition{
 		Type:    updatedConditionType,
 		Status:  "False",
 		Reason:  "RolloutWaiting",
-		Message: reason.Error(),
+		Message: message,
 	}
-	return dynamicobject.SetCondition(latest.syncResult.Status, updatedCondition)
+	return setUpdatedCondition(latest, updatedCondition)
+}
+
+// setUpdatedCondition sets the condition in the status of the latest
+// revision. It compares the condition with the condition in the stored
+// parent, so that lastTransitionTime changes only when the status changes.
+func setUpdatedCondition(latest *parentRevision, condition *dynamicobject.StatusCondition) error {
+	stored, _ := latest.parent.Object["status"].(map[string]interface{})
+	return dynamicobject.SetConditionSince(latest.syncResult.Status, stored, condition)
 }
 
 func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *parentRevision, observedChildren api.ObjectMap) error {
@@ -323,7 +348,7 @@ func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *p
 				if pc.ssaOptions == nil || pc.ssaOptions.Strategy != common.ApplyStrategyServerSideApply {
 					return err
 				}
-				return &childCheckError{err: err}
+				return &childCheckError{kind: ck.Kind, name: name, err: err}
 			}
 			if !upToDate {
 				return fmt.Errorf("child %v %v is not updated yet", ck.Kind, name)

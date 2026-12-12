@@ -55,12 +55,11 @@ func (m RelativeObjectMap) FindGroupKindName(gk schema.GroupKind, name string) *
 	// The map is keyed by group-version-kind, but we don't know the version.
 	// So, check inside any GVK that matches the group and kind, ignoring version.
 	for key, objects := range m {
-		if key.GroupKind() == gk {
-			for n, object := range objects {
-				if n == name {
-					return object
-				}
-			}
+		if key.GroupKind() != gk {
+			continue
+		}
+		if object, ok := objects[name]; ok {
+			return object
 		}
 	}
 	return nil

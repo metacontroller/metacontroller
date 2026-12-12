@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -436,5 +437,40 @@ func TestSyncRollingUpdate_whenSSAAllChildrenOnLatestAndDryRunFails_requeuesPare
 	requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutWaiting")
 	if got, ok := queue.addedAfter["rolling-ns/parent-final-dry-run-fails"]; !ok || got != rolloutRequeueDelay {
 		t.Errorf("expected a requeue of the parent after %v, got %v", rolloutRequeueDelay, queue.addedAfter)
+	}
+}
+
+// The text of a dry-run error can change at each request, for example the
+// message of an admission webhook. The Updated condition must have a fixed
+// message. Otherwise, each sync changes the parent status, and the status
+// update starts the next sync with no delay.
+func TestSyncRollingUpdate_whenSSADryRunErrorTextChanges_setsSameMessage(t *testing.T) {
+	var messages []string
+	for i, text := range []string{"denied by request 1", "denied by request 2"} {
+		pc, queue := newSSARollingTestController(t, func() (runtime.Object, error) {
+			return nil, apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, "child", errors.New(text))
+		})
+		parent := newSSARollingTestParent("parent-dry-run-error-text")
+		child := newSSARollingTestChild(parent, "rolling-dry-run-error-text", "new")
+		revisions := newSSARollingTestRevisions(parent, []*unstructured.Unstructured{child}, []string{child.GetName()}, nil)
+		observed := commonv2.MakeUniformObjectMap(parent, []*unstructured.Unstructured{newSSARollingTestObserved(parent, child)})
+
+		err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		requireUpdatedCondition(t, revisions[0].syncResult.Status, "RolloutWaiting")
+		condition := getUpdatedCondition(t, revisions[0].syncResult.Status)
+		if strings.Contains(condition.Message, text) {
+			t.Errorf("sync %d: expected a message without the error text %q, got %q", i, text, condition.Message)
+		}
+		if _, ok := queue.addedAfter["rolling-ns/parent-dry-run-error-text"]; !ok {
+			t.Errorf("sync %d: expected a requeue of the parent after a delay, got %v", i, queue.addedAfter)
+		}
+		messages = append(messages, condition.Message)
+	}
+	if messages[0] != messages[1] {
+		t.Errorf("expected the same message for both errors, got %q and %q", messages[0], messages[1])
 	}
 }
