@@ -1,3 +1,10 @@
+## [4.22.6](https://github.com/metacontroller/metacontroller/compare/v4.22.5...v4.22.6) (2026-12-12)
+
+
+### Bug Fixes
+
+* **rollout:** set Updated=True only when the last child is ready ([#1369](https://github.com/metacontroller/metacontroller/issues/1369)) ([0f530a5](https://github.com/metacontroller/metacontroller/commit/0f530a554b47660d2fb24fd3e5a2abe04c84e13a)) — @grzesuav
+
 ## [4.22.5](https://github.com/metacontroller/metacontroller/compare/v4.22.4...v4.22.5) (2026-12-12)
 
 
