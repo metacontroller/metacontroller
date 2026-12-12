@@ -11,11 +11,11 @@ import (
 )
 
 // RelativeObjectMap holds object related to given parent object.
-// The structure is [GroupVersionKind] -> [common.relativeName] -> *unstructured.Unstructured
+// The structure is [GroupVersionKind] -> [RelativeName] -> *unstructured.Unstructured
 // where:
 //
 //	GroupVersionKind - identifies type stored in entry
-//	relativeName() - return path to object in relation to parent
+//	RelativeName() - return path to object in relation to parent
 //	*unstructured.Unstructured - object to store
 //
 // i.e. :
@@ -39,7 +39,7 @@ func (m RelativeObjectMap) Insert(parent v1.Object, obj *unstructured.Unstructur
 		m.InitGroup(obj.GroupVersionKind())
 	}
 	group := m[internalGvk]
-	name := relativeName(parent, obj)
+	name := RelativeName(parent, obj)
 	group[name] = obj
 }
 
@@ -55,22 +55,21 @@ func (m RelativeObjectMap) FindGroupKindName(gk schema.GroupKind, name string) *
 	// The map is keyed by group-version-kind, but we don't know the version.
 	// So, check inside any GVK that matches the group and kind, ignoring version.
 	for key, objects := range m {
-		if key.GroupKind() == gk {
-			for n, object := range objects {
-				if n == name {
-					return object
-				}
-			}
+		if key.GroupKind() != gk {
+			continue
+		}
+		if object, ok := objects[name]; ok {
+			return object
 		}
 	}
 	return nil
 }
 
-// relativeName returns the name of the object relative to the parent.
+// RelativeName returns the name of the object relative to the parent.
 // If the parent is cluster scoped and the object namespaced scoped the
 // name is of the format <namespace>/<name>. Otherwise, the name of the object
 // is returned.
-func relativeName(parent v1.Object, obj *unstructured.Unstructured) string {
+func RelativeName(parent v1.Object, obj *unstructured.Unstructured) string {
 	if parent.GetNamespace() == "" && obj.GetNamespace() != "" {
 		return fmt.Sprintf("%s/%s", obj.GetNamespace(), obj.GetName())
 	}
@@ -87,7 +86,7 @@ func (m RelativeObjectMap) ReplaceObjectIfExists(parent v1.Object, obj *unstruct
 		// We only want to replace if it already exists, so do nothing.
 		return
 	}
-	name := relativeName(parent, obj)
+	name := RelativeName(parent, obj)
 	if _, found := objects[name]; found {
 		objects[name] = obj
 	}

@@ -58,3 +58,14 @@ func TestRollingUpdate_whenGenerateSelector_updatesAllChildren(t *testing.T) {
 		GenerateSelector: true,
 	})
 }
+
+// TestRollingUpdate_whenLastChildHasNotObservedLatestGeneration_setsUpdatedFalse
+// tests the end of a rollout. Before the fix, the parent had Updated=True
+// when the latest revision claimed all children, also when the last child
+// was not ready.
+func TestRollingUpdate_whenLastChildHasNotObservedLatestGeneration_setsUpdatedFalse(t *testing.T) {
+	f := framework.NewFixture(t)
+	defer f.TearDown()
+
+	f.RunCompositeRollingUpdateWaitsForLastChild("test-rolling-last-child", "TestRollingLastChild")
+}

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"metacontroller/pkg/controller/common"
 	"metacontroller/pkg/controller/common/api"
+	commonv1 "metacontroller/pkg/controller/common/api/v1"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -74,12 +75,23 @@ func (pc *parentController) rolloutCheckErrorDelay(key string, err error) time.D
 // rollout syncs the parent again after a delay. The delay is short if the
 // error is temporary. See isTemporaryCheckError.
 type childCheckError struct {
-	err error
+	kind string
+	name string
+	err  error
 }
 
 func (e *childCheckError) Error() string { return e.err.Error() }
 
 func (e *childCheckError) Unwrap() error { return e.err }
+
+// cause returns the error of the check without the text that names the
+// child.
+func (e *childCheckError) cause() error {
+	if cause := errors.Unwrap(e.err); cause != nil {
+		return cause
+	}
+	return e.err
+}
 
 // isTemporaryCheckError returns true if a later try of the check can pass
 // soon without a change of the child or of the desired child. Examples are a
@@ -118,6 +130,36 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 	// Give the latest revision any children it desires that aren't claimed yet,
 	// or that don't need any changes to match the desired state.
 	latest := parentRevisions[0]
+	// rolloutWaiting sets Updated to False with reason RolloutWaiting. A
+	// child that is not updated or not happy changes later, and the informer
+	// event starts the next sync. An error of the check can be temporary, and
+	// maybe no event comes. Do not return the error, because then
+	// ManageChildren does not run. For an error that a later try can also
+	// get, for example Forbidden from an admission webhook, use a long delay.
+	// For a temporary error, the delay increases after each error.
+	//
+	// The text of a check error can change at each request, for example the
+	// message of an admission webhook. A new message changes the parent
+	// status, and the status update starts a sync with no delay. Thus the
+	// condition gets a fixed message, and the log gets the error.
+	rolloutWaiting := func(reason error) error {
+		message := reason.Error()
+		var checkErr *childCheckError
+		isCheckErr := errors.As(reason, &checkErr)
+		if isCheckErr {
+			message = fmt.Sprintf("can't check if child %v %v is updated, will try again after a delay", checkErr.kind, checkErr.name)
+			pc.logger.Info("Can't check if child is updated",
+				"parent", parentKey, "kind", checkErr.kind, "name", checkErr.name, "error", checkErr.cause().Error())
+		}
+		if err := setRolloutWaiting(latest, message); err != nil {
+			return err
+		}
+		if isCheckErr {
+			checkFailed = true
+			pc.enqueueParentObjectAfter(latest.parent, pc.rolloutCheckErrorDelay(parentKey, checkErr.err))
+		}
+		return nil
+	}
 	for gvk, objects := range latest.desiredChildMap {
 		// Ignore the API version, because the 'claimed' map is version-agnostic.
 		apiGroup := gvk.Group
@@ -173,7 +215,9 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 	for _, child := range latest.syncResult.Children {
 		apiGroup, _ := common.ParseAPIVersion(child.GetAPIVersion())
 		kind := child.GetKind()
-		name := child.GetName()
+		// The claims use the name relative to the parent. For a namespaced
+		// child of a cluster-scoped parent, this name is "<namespace>/<name>".
+		name := commonv1.RelativeName(latest.parent, child)
 
 		// Skip if rolling update isn't enabled for this child type.
 		if !pc.updateStrategy.isRolling(apiGroup, kind) {
@@ -192,29 +236,7 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 			// the children already in the latest revision are happy, where "happy" is
 			// defined by the statusChecks in each child type's updateStrategy.
 			if err := pc.shouldContinueRolling(ctx, latest, observedChildren); err != nil {
-				// Add status condition to explain what we're waiting for.
-				updatedCondition := &dynamicobject.StatusCondition{
-					Type:    updatedConditionType,
-					Status:  "False",
-					Reason:  "RolloutWaiting",
-					Message: err.Error(),
-				}
-				if err := dynamicobject.SetCondition(latest.syncResult.Status, updatedCondition); err != nil {
-					return err
-				}
-				// A child that is not updated or not happy changes later, and
-				// the informer event starts the next sync. An error of the
-				// check can be temporary, and maybe no event comes. Do not
-				// return the error, because then ManageChildren does not run.
-				// For an error that a later try can also get, for example
-				// Forbidden from an admission webhook, use a long delay. For
-				// a temporary error, the delay increases after each error.
-				var checkErr *childCheckError
-				if errors.As(err, &checkErr) {
-					checkFailed = true
-					pc.enqueueParentObjectAfter(latest.parent, pc.rolloutCheckErrorDelay(parentKey, checkErr.err))
-				}
-				return nil
+				return rolloutWaiting(err)
 			}
 
 			latest.addChild(apiGroup, kind, name)
@@ -246,11 +268,16 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 				Reason:  "RolloutProgressing",
 				Message: fmt.Sprintf("updating %v %v", kind, name),
 			}
-			if err := dynamicobject.SetCondition(latest.syncResult.Status, updatedCondition); err != nil {
-				return err
-			}
-			return nil
+			return setUpdatedCondition(latest, updatedCondition)
 		}
+	}
+
+	// The latest revision claims all children. The rollout is complete only
+	// when the children that were updated last are also updated and happy.
+	// For example, RollingRecreate can delete the last child, and the child
+	// stays terminating while a finalizer holds it.
+	if err := pc.shouldContinueRolling(ctx, latest, observedChildren); err != nil {
+		return rolloutWaiting(err)
 	}
 
 	// Everything is already on the latest revision.
@@ -260,10 +287,27 @@ func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisio
 		Reason:  "OnLatestRevision",
 		Message: fmt.Sprintf("latest ControllerRevision: %v", latest.revision.Name),
 	}
-	if err := dynamicobject.SetCondition(latest.syncResult.Status, updatedCondition); err != nil {
-		return err
+	return setUpdatedCondition(latest, updatedCondition)
+}
+
+// setRolloutWaiting sets the condition Updated to False in the status of the
+// latest revision. The message tells what the rollout waits for.
+func setRolloutWaiting(latest *parentRevision, message string) error {
+	updatedCondition := &dynamicobject.StatusCondition{
+		Type:    updatedConditionType,
+		Status:  "False",
+		Reason:  "RolloutWaiting",
+		Message: message,
 	}
-	return nil
+	return setUpdatedCondition(latest, updatedCondition)
+}
+
+// setUpdatedCondition sets the condition in the status of the latest
+// revision. It compares the condition with the condition in the stored
+// parent, so that lastTransitionTime changes only when the status changes.
+func setUpdatedCondition(latest *parentRevision, condition *dynamicobject.StatusCondition) error {
+	stored, _ := latest.parent.Object["status"].(map[string]interface{})
+	return dynamicobject.SetConditionSince(latest.syncResult.Status, stored, condition)
 }
 
 func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *parentRevision, observedChildren api.ObjectMap) error {
@@ -304,7 +348,7 @@ func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *p
 				if pc.ssaOptions == nil || pc.ssaOptions.Strategy != common.ApplyStrategyServerSideApply {
 					return err
 				}
-				return &childCheckError{err: err}
+				return &childCheckError{kind: ck.Kind, name: name, err: err}
 			}
 			if !upToDate {
 				return fmt.Errorf("child %v %v is not updated yet", ck.Kind, name)
@@ -313,11 +357,13 @@ func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *p
 			// before checking status, to make sure status reflects the latest spec.
 			if strategy.Method == v1alpha1.ChildUpdateRollingInPlace {
 				// Ideally every controller would support ObservedGeneration, but not
-				// all do, so we have to ignore it if it's not present.
-				if observedGeneration, _, err := dynamicobject.GetObservedGeneration(child.UnstructuredContent()); observedGeneration > 0 {
-					if err != nil {
-						return err
-					}
+				// all do, so we have to ignore it if it's not present. A value of 0
+				// is present: the controller of the child did not observe a spec yet.
+				// Ignore a status that has no integer observedGeneration, for
+				// example a string value or a status that is not an object. The
+				// status checks below still apply.
+				observedGeneration, found, err := dynamicobject.GetObservedGeneration(child.UnstructuredContent())
+				if err == nil && found {
 					// Ideally we would remember the Generation from our own last Update,
 					// but we don't have a good place to persist that.
 					// Instead, we compare with the latest Generation, which should be

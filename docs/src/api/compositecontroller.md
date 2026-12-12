@@ -248,6 +248,73 @@ these values:
 | `RollingRecreate` | Delete each child that differs from the desired state, one at a time, and recreate each child before moving on to the next one. Pause the rollout if at any time one of the children that have already been updated fails one or more [status checks](#child-update-status-checks). |
 | `RollingInPlace` | Update each child that differs from the desired state, one at a time. Pause the rollout if at any time one of the children that have already been updated fails one or more [status checks](#child-update-status-checks). |
 
+If a child resource uses a rolling update method, Metacontroller sets the
+condition `Updated` in the parent status at each sync that manages the
+rolling children. This also applies after a rollout is complete.
+
+Metacontroller does not manage the children of a parent that is being deleted
+in these cases:
+
+- The parent does not have the finalizer of Metacontroller.
+- The parent has a finalizer of the garbage collector.
+
+In these cases, Metacontroller does not set the condition. The parent status
+comes from the hook response only. If the finalize hook is enabled, this is
+the response of the finalize hook. Otherwise, it is the response of the sync
+hook.
+
+The condition is `True` with reason `OnLatestRevision` only when all of these
+statements are true:
+
+- Metacontroller observes every rolling child. Metacontroller does not
+  observe a child that is not in its cache.
+- Every rolling child is up to date with the latest revision. The apply
+  strategy decides this. Usually the child must match the desired state.
+  With server-side apply, the `RollingRecreate` method can keep a child that
+  does not match. This occurs when the dry-run request for the child returns
+  an Invalid error, and the desired child did not change since the last
+  successful create or apply. For example, the API server rejects an
+  immutable field change, or an admission webhook rejects the request with
+  an Invalid error. Such a child counts as up to date. Refer to
+  [Recreate Update Methods with Server-Side Apply](apply.md#recreate-update-methods-with-server-side-apply).
+- No rolling child is being deleted.
+- Each `RollingInPlace` child that reports `status.observedGeneration` as an
+  integer has observed its current `metadata.generation`. Metacontroller
+  ignores a value that is not an integer. A custom resource can have no
+  status subresource. If such a resource sets `status.observedGeneration`, it
+  can never pass this check, because a status write also increments
+  `metadata.generation`. Do not set
+  `status.observedGeneration` in such a resource. Use the status checks
+  instead.
+- Every rolling child passes the [status checks](#child-update-status-checks).
+
+Otherwise, the condition is `False`. The reason is `RolloutProgressing`
+or `RolloutWaiting`. After a rollout is complete, a rolling child can fail
+one of these checks. Then the condition changes to `False` with reason
+`RolloutWaiting`. For example, a rolling child fails a status check, or a
+rolling child is missing.
+
+With server-side apply, the check can send a dry-run request for a child.
+If this request fails, the condition is also `False` with reason
+`RolloutWaiting`, except in the `RollingRecreate` case above. Metacontroller
+then syncs the parent again after a delay. In the `RollingRecreate` case, a
+child with an Invalid dry-run error can count as up to date. The message of
+the condition names the child, but it does not contain the error. The error
+text can change at each request, and a new message changes the parent status
+at each sync. Metacontroller writes the error to its log.
+
+If the condition has `lastTransitionTime`, Metacontroller sets it to the
+current time only when the status of the condition changes. It compares the
+status with the condition in the stored parent, not with the condition in the
+hook response. If the stored parent does not have the condition, Metacontroller
+compares the status with the condition in the hook response.
+
+These checks apply to the rolling children that the latest revision desires.
+These are the children in the latest hook response. A child that the
+latest hook response does not return is not in the desired state. An
+example is a child that a scale-down removes. Such a child does not keep the
+condition `False` while it is being deleted.
+
 ### Child Update Status Checks
 
 Within each `updateStrategy`, the `statusChecks` field has the following subfields:

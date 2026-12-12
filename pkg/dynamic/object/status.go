@@ -17,8 +17,13 @@ limitations under the License.
 package object
 
 import (
+	"time"
+
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
+
+// now returns the current time. Tests replace it.
+var now = time.Now
 
 type StatusCondition struct {
 	Type    string `json:"type"`
@@ -73,7 +78,23 @@ func GetStatusCondition(obj map[string]interface{}, conditionType string) (*Stat
 	return nil, nil
 }
 
+// SetCondition sets the condition in status. If status has a condition of the
+// same type, SetCondition changes it. Otherwise, it adds the condition.
 func SetCondition(status map[string]interface{}, condition *StatusCondition) error {
+	return SetConditionSince(status, nil, condition)
+}
+
+// SetConditionSince is SetCondition, but it compares the condition with the
+// condition of the same type in stored. Stored is the status that the API
+// server has now. It can be nil.
+//
+// Status usually comes from a hook response. The hook can return a condition
+// that is different from the stored condition. Thus, if stored has the
+// condition, SetConditionSince uses it to decide if the status changes. If
+// the status does not change, it keeps lastTransitionTime of the stored
+// condition. Then a sync that does not change the status does not change the
+// object.
+func SetConditionSince(status, stored map[string]interface{}, condition *StatusCondition) error {
 	conditions, found, err := unstructured.NestedSlice(status, "conditions")
 	if err != nil {
 		return err
@@ -83,8 +104,21 @@ func SetCondition(status map[string]interface{}, condition *StatusCondition) err
 		for i, item := range conditions {
 			if cobj, ok := item.(map[string]interface{}); ok {
 				if ctype, ok := cobj["type"].(string); ok && ctype == condition.Type {
-					conditions[i] = condition.Object()
-					return nil
+					// Change only the fields of StatusCondition. Keep other
+					// fields, for example lastTransitionTime from the hook.
+					// If the status changes and the condition has
+					// lastTransitionTime, set it to the current time.
+					// NestedSlice returns a copy. Write the changed copy back.
+					if _, ok := cobj["lastTransitionTime"]; ok {
+						setLastTransitionTime(cobj, findCondition(stored, condition.Type), condition.Status)
+					}
+					delete(cobj, "reason")
+					delete(cobj, "message")
+					for key, value := range condition.Object() {
+						cobj[key] = value
+					}
+					conditions[i] = cobj
+					return unstructured.SetNestedSlice(status, conditions, "conditions")
 				}
 			}
 		}
@@ -93,6 +127,41 @@ func SetCondition(status map[string]interface{}, condition *StatusCondition) err
 	conditions = append(conditions, condition.Object())
 	if err := unstructured.SetNestedField(status, conditions, "conditions"); err != nil {
 		return err
+	}
+	return nil
+}
+
+// setLastTransitionTime sets lastTransitionTime of cobj for the new status.
+// If stored is nil, it compares with the status in cobj.
+func setLastTransitionTime(cobj, stored map[string]interface{}, status string) {
+	if stored == nil {
+		if cobj["status"] != status {
+			cobj["lastTransitionTime"] = now().UTC().Format(time.RFC3339)
+		}
+		return
+	}
+	if stored["status"] != status {
+		cobj["lastTransitionTime"] = now().UTC().Format(time.RFC3339)
+		return
+	}
+	if storedTime, ok := stored["lastTransitionTime"]; ok {
+		cobj["lastTransitionTime"] = storedTime
+	}
+}
+
+// findCondition returns the condition of the type in status, or nil.
+func findCondition(status map[string]interface{}, conditionType string) map[string]interface{} {
+	if status == nil {
+		return nil
+	}
+	conditions, ok := status["conditions"].([]interface{})
+	if !ok {
+		return nil
+	}
+	for _, item := range conditions {
+		if cobj, ok := item.(map[string]interface{}); ok && cobj["type"] == conditionType {
+			return cobj
+		}
 	}
 	return nil
 }
