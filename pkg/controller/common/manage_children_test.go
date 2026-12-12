@@ -144,6 +144,34 @@ func TestCacheEntryMatches(t *testing.T) {
 		return obj
 	}
 	ownedHash := ownedFieldsHash(makeObserved(someUID, someGeneration, someResourceVersion, ownEntry), fieldManager)
+	metadataEntry := makeEntry(fieldManager, metav1.ManagedFieldsOperationApply, "",
+		`{"f:metadata":{"f:annotations":{"f:note":{}},"f:labels":{".":{},"f:app":{}}},"f:spec":{"f:key":{}}}`)
+	makeObservedWithMetadata := func(labels, annotations map[string]string) *unstructured.Unstructured {
+		obj := makeObserved(someUID, someGeneration, someResourceVersion, metadataEntry)
+		obj.SetLabels(labels)
+		obj.SetAnnotations(annotations)
+		return obj
+	}
+	metadataHash := ownedFieldsHash(makeObservedWithMetadata(
+		map[string]string{"app": "desired", "other": "x"}, map[string]string{"note": "desired"}), fieldManager)
+	emptyLabelHash := ownedFieldsHash(makeObservedWithMetadata(map[string]string{"app": ""}, map[string]string{"note": "desired"}), fieldManager)
+	dottedEntry := makeEntry(fieldManager, metav1.ManagedFieldsOperationApply, "",
+		`{"f:metadata":{"f:labels":{"f:app.kubernetes.io/name":{}}}}`)
+	makeObservedWithDottedLabel := func(value string) *unstructured.Unstructured {
+		obj := makeObserved(someUID, someGeneration, someResourceVersion, dottedEntry)
+		obj.SetLabels(map[string]string{"app.kubernetes.io/name": value})
+		return obj
+	}
+	dottedHash := ownedFieldsHash(makeObservedWithDottedLabel("desired"), fieldManager)
+	entryWithOwnedHash := func(hash uint64) *lastUpdate {
+		return &lastUpdate{
+			hash:               someHash,
+			resourcegeneration: someGeneration,
+			resourceversion:    someResourceVersion,
+			uid:                someUID,
+			ownedFieldsHash:    hash,
+		}
+	}
 
 	matchingCache := &lastUpdate{
 		hash:               someHash,
@@ -326,6 +354,59 @@ func TestCacheEntryMatches(t *testing.T) {
 				ownEntry),
 			desiredHash: someHash,
 			wantMatch:   true,
+		},
+		{
+			name:        "value of an owned label changed, same managedFields → no match",
+			cachedEntry: entryWithOwnedHash(metadataHash),
+			observed: makeObservedWithMetadata(
+				map[string]string{"app": "webhook", "other": "x"}, map[string]string{"note": "desired"}),
+			desiredHash: someHash,
+			wantMatch:   false,
+		},
+		{
+			name:        "value of a label that we do not own changed → match",
+			cachedEntry: entryWithOwnedHash(metadataHash),
+			observed: makeObservedWithMetadata(
+				map[string]string{"app": "desired", "other": "y"}, map[string]string{"note": "desired"}),
+			desiredHash: someHash,
+			wantMatch:   true,
+		},
+		{
+			name:        "value of an owned annotation changed, same managedFields → no match",
+			cachedEntry: entryWithOwnedHash(metadataHash),
+			observed: makeObservedWithMetadata(
+				map[string]string{"app": "desired", "other": "x"}, map[string]string{"note": "webhook"}),
+			desiredHash: someHash,
+			wantMatch:   false,
+		},
+		{
+			name:        "value of an owned label with dots and a slash changed → no match",
+			cachedEntry: entryWithOwnedHash(dottedHash),
+			observed:    makeObservedWithDottedLabel("webhook"),
+			desiredHash: someHash,
+			wantMatch:   false,
+		},
+		{
+			name:        "owned label with dots and a slash unchanged → match",
+			cachedEntry: entryWithOwnedHash(dottedHash),
+			observed:    makeObservedWithDottedLabel("desired"),
+			desiredHash: someHash,
+			wantMatch:   true,
+		},
+		{
+			name:        "entry of our manager without fieldsV1 is ignored → match",
+			cachedEntry: entryWithOwnedHash(0),
+			observed: makeObserved(someUID, someGeneration, someResourceVersion,
+				metav1.ManagedFieldsEntry{Manager: fieldManager, Operation: metav1.ManagedFieldsOperationApply}),
+			desiredHash: someHash,
+			wantMatch:   true,
+		},
+		{
+			name:        "owned label with an empty value removed, same managedFields → no match",
+			cachedEntry: entryWithOwnedHash(emptyLabelHash),
+			observed:    makeObservedWithMetadata(nil, map[string]string{"note": "desired"}),
+			desiredHash: someHash,
+			wantMatch:   false,
 		},
 	}
 

@@ -19,7 +19,6 @@ package framework
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"sync/atomic"
 
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -201,12 +200,21 @@ func setLabel(objects labelClient, name, value string) (bool, error) {
 }
 
 // ownsLabel returns true if the server-side apply managedFields entry of
-// Metacontroller contains the label.
+// Metacontroller contains the label in f:metadata.f:labels.
 func ownsLabel(obj *unstructured.Unstructured, label string) bool {
 	for _, entry := range obj.GetManagedFields() {
 		if entry.Manager == ssaFieldManager && entry.Operation == metav1.ManagedFieldsOperationApply &&
 			entry.Subresource == "" && entry.FieldsV1 != nil {
-			return strings.Contains(string(entry.FieldsV1.GetRawBytes()), `"f:`+label+`"`)
+			var fields struct {
+				Metadata struct {
+					Labels map[string]json.RawMessage `json:"f:labels"`
+				} `json:"f:metadata"`
+			}
+			if err := json.Unmarshal(entry.FieldsV1.GetRawBytes(), &fields); err != nil {
+				return false
+			}
+			_, ok := fields.Metadata.Labels["f:"+label]
+			return ok
 		}
 	}
 	return false

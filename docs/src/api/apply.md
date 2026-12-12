@@ -290,14 +290,12 @@ these steps for each child that exists:
    `resourceVersion` of the observed child. The API server does not save the
    result.
 2. It compares the result of the dry-run with the observed child. If they are
-   equal, Metacontroller does not delete the child. It applies the desired
-   child in place. This server-side apply request also contains the
-   `resourceVersion` of the observed child. It changes only the managed
-   fields. After this apply, the field manager of Metacontroller owns all
-   fields of the desired child. This includes a field that another field
-   manager set to the same value before. Thus Metacontroller finds a later
-   change of such a field by another client.
-3. If they are different, Metacontroller sends a create dry-run request with
+   equal, Metacontroller does not delete the child. Then it compares the
+   managed fields of Metacontroller in the result with the observed child.
+   If they are equal, Metacontroller sends no other request. If they are
+   different, Metacontroller applies the desired child in place (see below).
+3. If the result of the dry-run is different from the observed child,
+   Metacontroller sends a create dry-run request with
    the desired child of this sync. The API server first validates the object.
    Then it runs the validating admission. After that, it examines if the
    object exists. The old child still exists. Thus a valid desired child gets
@@ -309,6 +307,24 @@ these steps for each child that exists:
    child from the new desired child. Usually the hook returns the same desired
    child. If the hook returns a different child, no dry-run examined it before
    the delete.
+
+The in-place apply of step 2 is a server-side apply request. It also
+contains the `resourceVersion` of the observed child. Usually it changes only
+the managed fields. The admission webhooks run again for this request, and
+they can change the child. The apply can also remove a field that only
+Metacontroller owns and that the desired child does not contain, for example
+the last-applied annotation of dynamic apply. After this apply, the field
+manager of Metacontroller owns all fields of the desired child. This includes
+a field that another field manager set to the same value before. Thus
+Metacontroller finds a later change of such a field by another client.
+
+Admission can reject the in-place apply with a Forbidden, BadRequest, or
+Invalid error. For example, a ValidatingAdmissionPolicy can allow only
+dry-run requests, and it rejects with an Invalid error by default. The update
+dry-run passed, so such an error does not come from the desired child. Then
+Metacontroller keeps the child and logs the error. It does not own the fields
+of the other field managers. Thus it does not find a later change of such a
+field.
 
 If the child changes after Metacontroller reads it, the API server returns a
 Conflict error for the dry-run, for the apply in step 2, or for the delete.
@@ -377,7 +393,9 @@ child causes a new try. A new UID of the child or a restart of Metacontroller
 also causes a new try. In a rolling update, the rollout check sends its own
 dry-run. The check runs for a child on the latest revision while the rollout
 waits to move another child. Assume that this dry-run succeeds and shows a
-change, or returns an Invalid error that causes a recreate. This can occur
+change, or returns an Invalid error that causes a recreate. For the `Recreate`
+and `RollingRecreate` methods, also assume that this dry-run is equal to the
+child and changes the managed fields of Metacontroller. This can occur
 after a change of the admission policy. Then the same sync also causes a new
 try.
 

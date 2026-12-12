@@ -575,14 +575,74 @@ func TestChildIsUpToDate_whenSSADryRunSucceedsAfterRejection_makesCacheEntryNotM
 
 // Admission rejected the dry-run with Forbidden, so Apply did not apply the
 // desired child. Then the admission policy changes, and the dry-run of the
-// rollout check is equal to the child. For a Recreate method, Apply must then
-// apply the desired child in place, so that Metacontroller owns all its fields
-// (issue 1393). Thus the check must make the entry not match, and the next
-// Apply must send a real apply request.
+// rollout check is equal to the child. The dry-run also makes Metacontroller
+// an owner of more fields. For a Recreate method, Apply must then apply the
+// desired child in place, so that Metacontroller owns all its fields (issue
+// 1393). Thus the check must make the entry not match, and the next Apply must
+// send a real apply request.
 func TestChildIsUpToDate_whenSSADryRunIsEqualAfterRejection_letsApplyApplyInPlace(t *testing.T) {
 	f := newSSATestFixture(t)
 	parent := newTestParent()
 	desired := newDesiredChild("child-equal-after-rejection", "value")
+	observed := newObservedChild(parent, desired, 1)
+	cleanupCacheEntry(t, f.client, desired)
+	applier, err := NewApplier(f.client, ssaTestOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strategy := childUpdateRollingRecreateStrategy{}
+	f.patchResult = func() (*unstructured.Unstructured, error) {
+		return nil, apierrors.NewForbidden(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), errors.New("denied"))
+	}
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: strategy,
+		parent:         parent,
+		observed:       observed,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	key := lastUpdateCacheKey(f.client, desired)
+	if entry, ok := lastUpdatedCache.Load(key); !ok || !cacheEntryMatches(entry, observed, mustSSAHash(t, parent, desired), ssaTestOptions.FieldManager) {
+		t.Fatal("expected a matching cache entry after the rejected dry-run")
+	}
+	takesOwnership := withOwnedFields(observed.DeepCopy(), `{"f:spec":{"f:key":{}}}`)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return takesOwnership.DeepCopy(), nil }
+
+	upToDate, err := ChildIsUpToDate(context.Background(), f.client, ssaTestOptions, v1alpha1.ChildUpdateRollingRecreate, parent, observed, desired, true)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !upToDate {
+		t.Error("expected the child to be up to date after an equal dry-run")
+	}
+	if entry, ok := lastUpdatedCache.Load(key); ok && cacheEntryMatches(entry, observed, mustSSAHash(t, parent, desired), ssaTestOptions.FieldManager) {
+		t.Fatal("expected no matching cache entry after an equal dry-run for a Recreate method")
+	}
+	patchesBefore, dryRunsBefore := f.patchCount, f.dryRunCount
+	if err := applier.Apply(context.Background(), &ApplyOperation{
+		updateStrategy: strategy,
+		parent:         parent,
+		observed:       observed,
+		desired:        desired.DeepCopy(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := (f.patchCount - patchesBefore) - (f.dryRunCount - dryRunsBefore); got != 1 {
+		t.Errorf("expected 1 real apply request after the equal dry-run, got %d", got)
+	}
+}
+
+// Admission rejected the dry-run with Forbidden, so Apply did not apply the
+// desired child. Then the admission policy changes, and the dry-run of the
+// rollout check is equal to the child. Metacontroller already owns all
+// fields of the desired child, so an apply does not change the child. The
+// check must keep the entry, and the next Apply must send no request.
+func TestChildIsUpToDate_whenSSADryRunIsEqualWithSameOwnershipAfterRejection_keepsCacheEntry(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-equal-owned-after-rejection", "value")
 	observed := newObservedChild(parent, desired, 1)
 	cleanupCacheEntry(t, f.client, desired)
 	applier, err := NewApplier(f.client, ssaTestOptions)
@@ -615,8 +675,8 @@ func TestChildIsUpToDate_whenSSADryRunIsEqualAfterRejection_letsApplyApplyInPlac
 	if !upToDate {
 		t.Error("expected the child to be up to date after an equal dry-run")
 	}
-	if entry, ok := lastUpdatedCache.Load(key); ok && cacheEntryMatches(entry, observed, mustSSAHash(t, parent, desired), ssaTestOptions.FieldManager) {
-		t.Fatal("expected no matching cache entry after an equal dry-run for a Recreate method")
+	if entry, ok := lastUpdatedCache.Load(key); !ok || !cacheEntryMatches(entry, observed, mustSSAHash(t, parent, desired), ssaTestOptions.FieldManager) {
+		t.Fatal("expected a matching cache entry after an equal dry-run without an ownership change")
 	}
 	patchesBefore, dryRunsBefore := f.patchCount, f.dryRunCount
 	if err := applier.Apply(context.Background(), &ApplyOperation{
@@ -627,8 +687,8 @@ func TestChildIsUpToDate_whenSSADryRunIsEqualAfterRejection_letsApplyApplyInPlac
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := (f.patchCount - patchesBefore) - (f.dryRunCount - dryRunsBefore); got != 1 {
-		t.Errorf("expected 1 real apply request after the equal dry-run, got %d", got)
+	if f.patchCount != patchesBefore || f.dryRunCount != dryRunsBefore {
+		t.Errorf("expected no request after the equal dry-run, got %d patches", f.patchCount-patchesBefore)
 	}
 }
 

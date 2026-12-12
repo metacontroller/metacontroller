@@ -128,6 +128,17 @@ func newObservedChild(parent, desired *unstructured.Unstructured, generation int
 	return observed
 }
 
+// withOwnedFields sets one managedFields entry of the field manager of
+// Metacontroller with fieldsV1 in obj, and returns obj.
+func withOwnedFields(obj *unstructured.Unstructured, fieldsV1 string) *unstructured.Unstructured {
+	obj.SetManagedFields([]metav1.ManagedFieldsEntry{{
+		Manager:   ssaTestOptions.FieldManager,
+		Operation: metav1.ManagedFieldsOperationApply,
+		FieldsV1:  metav1.NewFieldsV1(fieldsV1),
+	}})
+	return obj
+}
+
 func newAlreadyExists(name string) error {
 	return apierrors.NewAlreadyExists(schema.GroupResource{Group: TestGroup, Resource: TestResource}, name)
 }
@@ -166,13 +177,16 @@ func TestSSADryRunMatches_whenResultIsEqual_returnsTrue(t *testing.T) {
 	observed := newObservedChild(parent, desired, 1)
 	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
 
-	equal, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired)
+	result, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired)
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !equal {
-		t.Error("expected true")
+	if !result.equal {
+		t.Error("expected equal")
+	}
+	if result.ownershipChanges {
+		t.Error("expected no ownership change for the same managedFields")
 	}
 	if f.dryRunCount != 1 {
 		t.Errorf("expected 1 dry-run request, got %d", f.dryRunCount)
@@ -188,13 +202,35 @@ func TestSSADryRunMatches_whenDryRunChangesChild_returnsFalse(t *testing.T) {
 	observed := newObservedChild(parent, newDesiredChild("child-diff", "old"), 1)
 	f.patchResult = func() (*unstructured.Unstructured, error) { return newObservedChild(parent, desired, 2), nil }
 
-	equal, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired)
+	result, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired)
 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if equal {
-		t.Error("expected false")
+	if result.equal {
+		t.Error("expected not equal")
+	}
+}
+
+// The dry run does not change the values of the child, but Metacontroller
+// becomes an owner of a label that another field manager set. The result
+// must show the ownership change.
+func TestSSADryRunMatches_whenOnlyOwnershipChanges_returnsEqualAndOwnershipChanges(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-equal-ownership", "value")
+	desired.SetLabels(map[string]string{"app": "desired"})
+	observed := withOwnedFields(newObservedChild(parent, desired, 1), `{"f:spec":{"f:key":{}}}`)
+	dryRunResult := withOwnedFields(observed.DeepCopy(), `{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:key":{}}}`)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return dryRunResult.DeepCopy(), nil }
+
+	result, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.equal || !result.ownershipChanges {
+		t.Errorf("expected equal and an ownership change, got %+v", result)
 	}
 }
 
@@ -919,13 +955,15 @@ func TestServerSideApply_whenRecreateAndDryRunIsEqual_appliesInPlaceAndStoresCac
 		Operation: metav1.ManagedFieldsOperationApply,
 		FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:key":{}}}`),
 	}})
+	dryRunResult := observed.DeepCopy()
+	dryRunResult.SetManagedFields(patched.GetManagedFields())
 	var realPatch []byte
 	f.patchResult = func() (*unstructured.Unstructured, error) {
 		if f.patchCount > f.dryRunCount {
 			realPatch = f.lastPatch
 			return patched.DeepCopy(), nil
 		}
-		return observed.DeepCopy(), nil
+		return dryRunResult.DeepCopy(), nil
 	}
 	cleanupCacheEntry(t, f.client, desired)
 
@@ -967,11 +1005,12 @@ func TestServerSideApply_whenRecreateAndApplyInPlaceConflicts_returnsErrorAndSto
 	parent := newTestParent()
 	desired := newDesiredChild("child-recreate-equal-conflict", "value")
 	observed := newObservedChild(parent, desired, 1)
+	dryRunResult := withOwnedFields(observed.DeepCopy(), `{"f:spec":{"f:key":{}}}`)
 	f.patchResult = func() (*unstructured.Unstructured, error) {
 		if f.patchCount > f.dryRunCount {
 			return nil, apierrors.NewConflict(schema.GroupResource{Group: TestGroup, Resource: TestResource}, desired.GetName(), errors.New("object changed"))
 		}
-		return observed.DeepCopy(), nil
+		return dryRunResult.DeepCopy(), nil
 	}
 	cleanupCacheEntry(t, f.client, desired)
 
@@ -985,5 +1024,90 @@ func TestServerSideApply_whenRecreateAndApplyInPlaceConflicts_returnsErrorAndSto
 	}
 	if entry := lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired)); entry != nil {
 		t.Errorf("expected no cache entry, got %+v", entry)
+	}
+}
+
+// The update dry run does not change the child, and Metacontroller already
+// owns all fields of the desired child. Apply must keep the child without a
+// real apply and store a cache entry. Else each sync of a child without a
+// generation sends an apply.
+func TestServerSideApply_whenRecreateAndDryRunIsEqualWithSameOwnership_keepsChildWithoutApply(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-recreate-equal-owned", "value")
+	desired.SetLabels(map[string]string{"app": "desired"})
+	observed := withOwnedFields(newObservedChild(parent, desired, 1), `{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:key":{}}}`)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return observed.DeepCopy(), nil }
+	cleanupCacheEntry(t, f.client, desired)
+
+	err := applyRecreate(t, f, parent, observed, desired.DeepCopy())
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.patchCount != 1 || f.dryRunCount != 1 {
+		t.Errorf("expected only 1 dry-run patch, got %d patches and %d dry runs", f.patchCount, f.dryRunCount)
+	}
+	if f.deleted || f.createCount != 0 {
+		t.Errorf("expected no delete and no create dry run, got deleted=%v creates=%d", f.deleted, f.createCount)
+	}
+	entry := lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired))
+	if entry == nil || !entry.liveMatch || !entry.applied {
+		t.Errorf("expected a cache entry with liveMatch and applied, got %+v", entry)
+	}
+}
+
+// Admission allows the dry run, but rejects the real apply in place. A
+// ValidatingAdmissionPolicy rejects with Invalid by default. The values of
+// the child already match the desired child. Apply must keep the child,
+// return no error, and store a cache entry. The next Apply with the same
+// child must send no request.
+func TestServerSideApply_whenRecreateAndApplyInPlaceIsRejectedByAdmission_keepsChildAndStoresCacheEntry(t *testing.T) {
+	gr := schema.GroupResource{Group: TestGroup, Resource: TestResource}
+	tests := []struct {
+		name      string
+		childName string
+		rejection error
+	}{
+		{name: "Forbidden", childName: "child-recreate-equal-forbidden", rejection: apierrors.NewForbidden(gr, "child-recreate-equal-forbidden", errors.New("denied"))},
+		{name: "BadRequest", childName: "child-recreate-equal-bad-request", rejection: apierrors.NewBadRequest("denied")},
+		{name: "Invalid", childName: "child-recreate-equal-invalid", rejection: newInvalid("child-recreate-equal-invalid", "denied by policy")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newSSATestFixture(t)
+			parent := newTestParent()
+			desired := newDesiredChild(tt.childName, "value")
+			observed := newObservedChild(parent, desired, 1)
+			dryRunResult := withOwnedFields(observed.DeepCopy(), `{"f:spec":{"f:key":{}}}`)
+			f.patchResult = func() (*unstructured.Unstructured, error) {
+				if f.patchCount > f.dryRunCount {
+					return nil, tt.rejection
+				}
+				return dryRunResult.DeepCopy(), nil
+			}
+			cleanupCacheEntry(t, f.client, desired)
+
+			err := applyRecreate(t, f, parent, observed, desired.DeepCopy())
+			patchesAfterFirstApply := f.patchCount
+			errAgain := applyRecreate(t, f, parent, observed, desired.DeepCopy())
+
+			if err != nil || errAgain != nil {
+				t.Fatalf("expected no error, got %v and %v", err, errAgain)
+			}
+			if patchesAfterFirstApply != 2 || f.dryRunCount != 1 {
+				t.Errorf("expected 1 dry-run patch and 1 apply patch in the first Apply, got %d patches and %d dry runs", patchesAfterFirstApply, f.dryRunCount)
+			}
+			if f.patchCount != patchesAfterFirstApply {
+				t.Errorf("expected no request in the second Apply, got %d", f.patchCount-patchesAfterFirstApply)
+			}
+			if f.deleted || f.createCount != 0 {
+				t.Errorf("expected no delete and no create dry run, got deleted=%v creates=%d", f.deleted, f.createCount)
+			}
+			entry := lastUpdatedCache.Get(lastUpdateCacheKey(f.client, desired))
+			if entry == nil || !entry.liveMatch || entry.resourceversion != observed.GetResourceVersion() {
+				t.Errorf("expected a cache entry from the observed child, got %+v", entry)
+			}
+		})
 	}
 }

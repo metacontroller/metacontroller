@@ -24,7 +24,6 @@ import (
 	"metacontroller/pkg/logging"
 	"strings"
 
-	"github.com/cespare/xxhash/v2"
 	"k8s.io/utils/ptr"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
@@ -301,13 +300,18 @@ type lastUpdate struct {
 	applied bool
 	// liveMatch is true if the live child matched the desired child of hash
 	// at resourcegeneration (or at resourceversion if the generation is 0).
-	// Only storeState in ServerSideApply.Apply sets it: after an apply, or
-	// after a recreate decision that keeps the child. An equal dry run gives
-	// an in-place apply (ssaRecreateApply). The Invalid dry run of issue 1376
-	// keeps the child without an apply (ssaRecreateKeep). Metacontroller then
-	// keeps the child as it is, so the rollout must not wait for it. A
-	// sync that does not apply sets liveMatch to false. A rolling update uses
-	// this field. See ChildIsUpToDate.
+	// Only storeState in ServerSideApply.Apply sets it. It does this in
+	// these cases:
+	//   - After an apply.
+	//   - After an equal dry run that does not change the managedFields of
+	//     Metacontroller (ssaRecreateKeep).
+	//   - After an in-place apply (ssaRecreateApply). If admission rejects
+	//     this apply with Forbidden, BadRequest, or Invalid, Metacontroller
+	//     keeps the child and stores the entry from the observed child.
+	//   - After the Invalid dry run of issue 1376 (ssaRecreateKeep).
+	// In each case, Metacontroller keeps the child as it is, so the rollout
+	// must not wait for it. A sync that does not apply sets liveMatch to
+	// false. A rolling update uses this field. See ChildIsUpToDate.
 	liveMatch bool
 	// method is the update method of the sync that stored the entry. Apply
 	// and ChildIsUpToDate use the entry only for the same method.
@@ -341,32 +345,6 @@ func (c *LastUpdateCache) set(key string, method v1alpha1.ChildUpdateMethod, has
 		method:             method,
 		ownedFieldsHash:    ownedHash,
 	})
-}
-
-// ownedFieldsHash returns the hash of the fields that manager owns with
-// server-side apply in obj. It returns 0 if obj does not have such a
-// managedFields entry.
-//
-// A change of a label, an annotation, a finalizer or an owner reference does
-// not change metadata.generation. Thus cacheEntryMatches cannot use the
-// generation to find such a change. If another client changes or removes a
-// field that Metacontroller applied, the API server removes this field from
-// the managedFields entry of Metacontroller. A status write or a field of
-// another field manager does not change this entry. The check uses the
-// managedFields of the child in the informer cache. If the informer removes
-// the managedFields, the hash is always 0 and the check does not find a
-// change.
-func ownedFieldsHash(obj *unstructured.Unstructured, manager string) uint64 {
-	if obj == nil {
-		return 0
-	}
-	for _, entry := range obj.GetManagedFields() {
-		if entry.Manager == manager && entry.Operation == metav1.ManagedFieldsOperationApply &&
-			entry.Subresource == "" && entry.FieldsV1 != nil {
-			return xxhash.Sum64(entry.FieldsV1.GetRawBytes())
-		}
-	}
-	return 0
 }
 
 func NewLastUpdateCache() *LastUpdateCache {
@@ -473,12 +451,13 @@ func cacheEntryMatches(entry *lastUpdate, observed *unstructured.Unstructured, d
 	case observed.GetGeneration() == 0 && observed.GetResourceVersion() != entry.resourceversion:
 		// Some objects do not have a generation. Use the resourceVersion.
 		return false
-	case entry.ownedFieldsHash != ownedFieldsHash(observed, fieldManager):
-		// Another client changed or removed a field that Metacontroller
-		// applied. Such a change does not change the generation.
+	case observed.GetGeneration() != entry.resourcegeneration:
 		return false
 	default:
-		return observed.GetGeneration() == entry.resourcegeneration
+		// Another client can change or remove a field that Metacontroller
+		// applied. Such a change does not change the generation. Do this
+		// check last, because ownedFieldsHash parses JSON.
+		return entry.ownedFieldsHash == ownedFieldsHash(observed, fieldManager)
 	}
 }
 
@@ -564,10 +543,26 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 				return nil
 			case ssaRecreateApply:
 				patched, err := ssaApplyUnchanged(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
-				if err != nil {
+				switch {
+				case err == nil:
+					storeState(patched)
+				case apierrors.IsBadRequest(err) || apierrors.IsForbidden(err) || apierrors.IsInvalid(err):
+					// Admission can allow the dry run and reject the real
+					// apply. For example, a ValidatingAdmissionPolicy can
+					// allow only dry-run requests. It rejects with Invalid by
+					// default. The update dry run passed, so the error does
+					// not come from the desired child. The values of the
+					// child already match the desired child. Thus keep the
+					// child and store a cache entry from op.observed. A new
+					// try gives the same result. Limit: Metacontroller does
+					// not own the fields of the other field managers. Thus
+					// the cache entry does not find a later change of such a
+					// field.
+					logging.Logger.Error(err, "Server-side apply in place was rejected by admission, keeping the child without taking ownership of its fields", "parent", op.parent, "child", op.desired)
+					storeState(op.observed)
+				default:
 					return err
 				}
-				storeState(patched)
 				return nil
 			case ssaRecreateKeepNotApplied:
 				storeNotApplied()

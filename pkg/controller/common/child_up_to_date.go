@@ -114,9 +114,9 @@ func ChildIsUpToDate(
 		return false, nil
 	}
 
-	equal, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
+	result, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
 	keep := apierrors.IsInvalid(err) && isRecreateMethod(method) && desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash)
-	if ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash, applyOptions.FieldManager) && dryRunNeedsApply(method, equal, err, keep) {
+	if ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash, applyOptions.FieldManager) && dryRunNeedsApply(method, result, err, keep) {
 		// The entry is from a sync that did not apply, for example after a
 		// Forbidden dry-run. Such an entry stops ServerSideApply.Apply until
 		// the child or the desired child changes. Now the dry-run gives a
@@ -134,7 +134,7 @@ func ChildIsUpToDate(
 		// that Apply does not change.
 		return true, nil
 	}
-	return equal, err
+	return result.equal, err
 }
 
 // noMatchGeneration is a generation that no child has. A cache entry with
@@ -146,11 +146,12 @@ const noMatchGeneration = -1
 // after this result of the dry-run. The dry-run succeeded with a diff, or it
 // returned Invalid for a Recreate method and Apply does not keep the child.
 // Then Apply recreates the child. For a Recreate method, an equal dry-run
-// also needs Apply: Apply applies the desired child in place, so that
-// Metacontroller owns all fields of the desired child (ssaRecreateApply).
-func dryRunNeedsApply(method v1alpha1.ChildUpdateMethod, equal bool, err error, keep bool) bool {
+// needs Apply only if it changes the managedFields entry of Metacontroller.
+// Then Apply applies the desired child in place, so that Metacontroller owns
+// all fields of the desired child (ssaRecreateApply).
+func dryRunNeedsApply(method v1alpha1.ChildUpdateMethod, result ssaDryRunResult, err error, keep bool) bool {
 	if err == nil {
-		return !equal || isRecreateMethod(method)
+		return !result.equal || (isRecreateMethod(method) && result.ownershipChanges)
 	}
 	return apierrors.IsInvalid(err) && isRecreateMethod(method) && !keep
 }
