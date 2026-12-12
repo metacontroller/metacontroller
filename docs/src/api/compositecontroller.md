@@ -249,16 +249,27 @@ these values:
 | `RollingInPlace` | Update each child that differs from the desired state, one at a time. Pause the rollout if at any time one of the children that have already been updated fails one or more [status checks](#child-update-status-checks). |
 
 If a child resource uses a rolling update method, Metacontroller sets the
-condition `Updated` in the parent status at each sync. This also applies
-after a rollout is complete. The condition is `True` with reason
+condition `Updated` in the parent status at each sync that manages the
+rolling children. This also applies after a rollout is complete. A sync of a
+parent that is being deleted does not manage the children if the parent does
+not have the finalizer of Metacontroller, or if it has a finalizer of the
+garbage collector. Then Metacontroller does not set the condition, and the
+parent status comes from the sync hook only. The condition is `True` with reason
 `OnLatestRevision` only when all of these statements are true:
 
 - Metacontroller observes every rolling child. Metacontroller does not
   observe a child that is not in its cache.
-- Every rolling child matches the desired state of the latest revision.
+- Every rolling child is up to date with the latest revision. The apply
+  strategy decides this. Usually the child must match the desired state.
+  With server-side apply, the `RollingRecreate` method can keep a child that
+  does not match. This occurs when the API server rejects an immutable field
+  change, and the desired child did not change since the last apply. Such a
+  child counts as up to date. Refer to
+  [Recreate Update Methods with Server-Side Apply](apply.md#recreate-update-methods-with-server-side-apply).
 - No rolling child is being deleted.
-- Each `RollingInPlace` child that reports `status.observedGeneration` has
-  observed its current `metadata.generation`.
+- Each `RollingInPlace` child that reports `status.observedGeneration` as an
+  integer has observed its current `metadata.generation`. Metacontroller
+  ignores a value that is not an integer.
 - Every rolling child passes the [status checks](#child-update-status-checks).
 
 Otherwise, the condition is `False`. The reason is `RolloutProgressing`

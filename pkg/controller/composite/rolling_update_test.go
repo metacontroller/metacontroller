@@ -383,6 +383,45 @@ func TestSyncRollingUpdate_whenLatestRevisionClaimsAllChildren_setsUpdatedFromLa
 			wantInMessage: "hasn't observed latest spec",
 		},
 		{
+			// The status of a custom resource can have another shape. The
+			// rollout must not wait because of it.
+			name:     "RollingInPlace child has a string observedGeneration",
+			strategy: inPlace,
+			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {
+				child.SetGeneration(2)
+				if err := unstructured.SetNestedField(child.Object, "2", "status", "observedGeneration"); err != nil {
+					t.Fatal(err)
+				}
+				return child
+			},
+			wantStatus:    "True",
+			wantReason:    "OnLatestRevision",
+			wantInMessage: "latest ControllerRevision",
+		},
+		{
+			name:     "RollingInPlace child has a status that is not an object",
+			strategy: inPlace,
+			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {
+				child.SetGeneration(2)
+				child.Object["status"] = "ready"
+				return child
+			},
+			wantStatus:    "True",
+			wantReason:    "OnLatestRevision",
+			wantInMessage: "latest ControllerRevision",
+		},
+		{
+			name:     "RollingInPlace child has no observedGeneration",
+			strategy: inPlace,
+			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {
+				child.SetGeneration(2)
+				return child
+			},
+			wantStatus:    "True",
+			wantReason:    "OnLatestRevision",
+			wantInMessage: "latest ControllerRevision",
+		},
+		{
 			name:     "RollingInPlace child has observed latest generation",
 			strategy: inPlace,
 			observed: func(child *unstructured.Unstructured) *unstructured.Unstructured {

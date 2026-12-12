@@ -331,11 +331,11 @@ func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *p
 				// Ideally every controller would support ObservedGeneration, but not
 				// all do, so we have to ignore it if it's not present. A value of 0
 				// is present: the controller of the child did not observe a spec yet.
+				// Ignore a status that has no integer observedGeneration, for
+				// example a string value or a status that is not an object. The
+				// status checks below still apply.
 				observedGeneration, found, err := dynamicobject.GetObservedGeneration(child.UnstructuredContent())
-				if err != nil {
-					return err
-				}
-				if found {
+				if err == nil && found {
 					// Ideally we would remember the Generation from our own last Update,
 					// but we don't have a good place to persist that.
 					// Instead, we compare with the latest Generation, which should be
