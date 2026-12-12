@@ -269,9 +269,11 @@ statements are true:
 - Every rolling child is up to date with the latest revision. The apply
   strategy decides this. Usually the child must match the desired state.
   With server-side apply, the `RollingRecreate` method can keep a child that
-  does not match. This occurs when the API server rejects an immutable field
-  change, and the desired child did not change since the last apply. Such a
-  child counts as up to date. Refer to
+  does not match. This occurs when the dry-run request for the child returns
+  an Invalid error, and the desired child did not change since the last
+  successful create or apply. For example, the API server rejects an
+  immutable field change, or an admission webhook rejects the request with
+  an Invalid error. Such a child counts as up to date. Refer to
   [Recreate Update Methods with Server-Side Apply](apply.md#recreate-update-methods-with-server-side-apply).
 - No rolling child is being deleted.
 - Each `RollingInPlace` child that reports `status.observedGeneration` as an
