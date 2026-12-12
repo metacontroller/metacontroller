@@ -201,6 +201,13 @@ func (m *SyncMap[K, V]) Store(key K, val V) {
 	m.m.Store(key, val)
 }
 
+// CompareAndSwap stores newValue for key only if the value for key is
+// oldValue. The values are compared with ==. The swapped result is true if
+// newValue was stored.
+func (m *SyncMap[K, V]) CompareAndSwap(key K, oldValue, newValue V) (swapped bool) {
+	return m.m.CompareAndSwap(key, oldValue, newValue)
+}
+
 // Set sets the value for a key. Alias for Store.
 func (m *SyncMap[K, V]) Set(key K, val V) {
 	m.Store(key, val)

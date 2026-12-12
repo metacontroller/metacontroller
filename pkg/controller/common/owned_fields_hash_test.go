@@ -74,3 +74,78 @@ func TestCacheEntryMatches_whenResourceVersionIsSame_matchesWithoutOwnedFieldsHa
 		t.Error("expected no match for a new resourceVersion and a different owned fields hash")
 	}
 }
+
+// The child has a new resourceVersion, but the owned fields did not change.
+// After the match, the entry has the new resourceVersion. Thus the next
+// check of the same child uses the resourceVersion and does not calculate
+// ownedFieldsHash again.
+func TestLastUpdateCacheEntryMatches_whenOwnedFieldsHashMatches_storesResourceVersion(t *testing.T) {
+	cache := NewLastUpdateCache()
+	observed := newOwnedAnnotationsChild(map[string]string{"a": "X"})
+	observed.SetUID("uid-refresh")
+	observed.SetGeneration(2)
+	observed.SetResourceVersion("rv-new")
+	entry := &lastUpdate{hash: 1, resourcegeneration: 2, resourceversion: "rv-old", uid: "uid-refresh", liveMatch: true,
+		ownedFieldsHash: ownedFieldsHash(observed, "metacontroller")}
+	cache.Store("key", entry)
+
+	if !cache.entryMatches("key", entry, observed, 1, "metacontroller") {
+		t.Fatal("expected a match for the same owned fields")
+	}
+
+	stored, _ := cache.Load("key")
+	if stored.resourceversion != "rv-new" {
+		t.Errorf("expected the resourceVersion rv-new in the entry, got %q", stored.resourceversion)
+	}
+	if stored.ownedFieldsHash != entry.ownedFieldsHash || !stored.liveMatch || stored.hash != entry.hash {
+		t.Errorf("expected the other fields of the entry to stay, got %+v", stored)
+	}
+	if entry.resourceversion != "rv-old" {
+		t.Errorf("expected no change of the old entry, got %q", entry.resourceversion)
+	}
+}
+
+// The owned fields changed. The entry does not match, and it stays as it is.
+func TestLastUpdateCacheEntryMatches_whenOwnedFieldsHashIsDifferent_keepsEntry(t *testing.T) {
+	cache := NewLastUpdateCache()
+	observed := newOwnedAnnotationsChild(map[string]string{"a": "X"})
+	observed.SetUID("uid-changed")
+	observed.SetGeneration(2)
+	observed.SetResourceVersion("rv-new")
+	entry := &lastUpdate{hash: 1, resourcegeneration: 2, resourceversion: "rv-old", uid: "uid-changed",
+		ownedFieldsHash: ownedFieldsHash(observed, "metacontroller") + 1}
+	cache.Store("key", entry)
+
+	if cache.entryMatches("key", entry, observed, 1, "metacontroller") {
+		t.Fatal("expected no match for changed owned fields")
+	}
+
+	if stored, _ := cache.Load("key"); stored != entry {
+		t.Errorf("expected the same entry, got %+v", stored)
+	}
+}
+
+// Another sync stored a new entry after the load of the old entry. The match
+// of the old entry must not replace the new entry.
+func TestLastUpdateCacheEntryMatches_whenEntryChanged_keepsNewEntry(t *testing.T) {
+	cache := NewLastUpdateCache()
+	observed := newOwnedAnnotationsChild(map[string]string{"a": "X"})
+	observed.SetUID("uid-race")
+	observed.SetGeneration(2)
+	observed.SetResourceVersion("rv-new")
+	oldEntry := &lastUpdate{hash: 1, resourcegeneration: 2, resourceversion: "rv-old", uid: "uid-race",
+		ownedFieldsHash: ownedFieldsHash(observed, "metacontroller")}
+	newEntry := &lastUpdate{hash: 2, resourcegeneration: 3, resourceversion: "rv-newer", uid: "uid-race"}
+	cache.Store("key", newEntry)
+
+	if !cache.entryMatches("key", oldEntry, observed, 1, "metacontroller") {
+		t.Fatal("expected a match of the old entry")
+	}
+
+	if stored, _ := cache.Load("key"); stored != newEntry {
+		t.Errorf("expected the new entry to stay, got %+v", stored)
+	}
+	if oldEntry.resourceversion != "rv-old" {
+		t.Errorf("expected no change of the old entry, got %q", oldEntry.resourceversion)
+	}
+}

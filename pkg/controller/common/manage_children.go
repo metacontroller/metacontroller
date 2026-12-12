@@ -347,6 +347,26 @@ func (c *LastUpdateCache) set(key string, method v1alpha1.ChildUpdateMethod, has
 	})
 }
 
+// entryMatches returns cacheEntryMatches for entry, the entry of key. If the
+// entry matches and observed has a different resourceVersion, the function
+// stores a copy of the entry with the resourceVersion of observed. The match
+// shows that the owned fields did not change at this resourceVersion. Thus
+// the next check of the same child does not calculate ownedFieldsHash again.
+// The function stores the copy only if key still has entry. Thus it does not
+// replace a newer entry.
+func (c *LastUpdateCache) entryMatches(key string, entry *lastUpdate, observed *unstructured.Unstructured, desiredHash uint64, fieldManager string) bool {
+	if !cacheEntryMatches(entry, observed, desiredHash, fieldManager) {
+		return false
+	}
+	resourceVersion := observed.GetResourceVersion()
+	if c != nil && resourceVersion != "" && resourceVersion != entry.resourceversion {
+		refreshed := *entry
+		refreshed.resourceversion = resourceVersion
+		c.CompareAndSwap(key, entry, &refreshed)
+	}
+	return true
+}
+
 func NewLastUpdateCache() *LastUpdateCache {
 	return &LastUpdateCache{}
 }
@@ -454,8 +474,9 @@ func cacheEntryMatches(entry *lastUpdate, observed *unstructured.Unstructured, d
 	case observed.GetGeneration() != entry.resourcegeneration:
 		return false
 	case entry.resourceversion != "" && observed.GetResourceVersion() == entry.resourceversion:
-		// The child did not change after Metacontroller stored the entry.
-		// Thus the hash of the owned fields is also the same.
+		// The owned fields did not change after Metacontroller stored the
+		// entry, or after entryMatches stored this resourceVersion. Thus the
+		// hash of the owned fields is also the same.
 		return true
 	default:
 		// Another client can change or remove a field that Metacontroller
@@ -513,7 +534,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		switch {
 		case !ok:
 			logging.Logger.Info("No cache entry found for observed object", "name", cacheKeyName)
-		case lastUpdated.method == method && cacheEntryMatches(lastUpdated, op.observed, desiredHash, h.ssaOptions.FieldManager):
+		case lastUpdated.method == method && lastUpdatedCache.entryMatches(cacheKeyName, lastUpdated, op.observed, desiredHash, h.ssaOptions.FieldManager):
 			// Cache is valid, no need to apply server-side apply since there are no changes detected, we can skip the update to avoid unnecessary API calls and potential conflicts
 			logging.Logger.Info("Cache hit for observed object with no changes detected", "name", cacheKeyName)
 			return nil

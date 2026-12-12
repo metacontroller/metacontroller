@@ -107,7 +107,7 @@ func ChildIsUpToDate(
 	}
 	cacheKey := lastUpdateCacheKey(client, sanitized)
 	entry, ok := lastUpdatedCache.Load(cacheKey)
-	if ok && entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash, applyOptions.FieldManager) {
+	if ok && entry.liveMatch && entry.method == method && lastUpdatedCache.entryMatches(cacheKey, entry, observed, desiredHash, applyOptions.FieldManager) {
 		return true, nil
 	}
 	if !dryRun {
