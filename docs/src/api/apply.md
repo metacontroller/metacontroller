@@ -280,6 +280,74 @@ When enabled, Metacontroller will:
 - Allow multiple controllers to modify different fields of the same resource without conflicts.
 - Automatically merge updates to associative lists like `containers`, `volumes`, and `ports` without deleting unexpected changes.
 
+### Create of a Child with Server-Side Apply
+
+Before a CompositeController manages the children, it adopts matching
+orphans. An orphan is an object without a controller owner reference. A
+matching orphan matches the label selector of the parent. Server-side apply
+does not change this adoption. A DecoratorController does not adopt orphans.
+
+After the adoption, Metacontroller sees only the children that the parent
+owns. Sometimes it does not see a desired child. Then it sends a create
+request. It does not send a server-side apply patch. A forced patch can change
+an object that already exists.
+
+Sometimes an object with the name of the desired child already exists, but
+the parent does not own it. For example, the object does not match the label
+selector, or another controller owns it. Then the create request gets an
+AlreadyExists error. Metacontroller does not change this object. It does not
+add an owner reference. Dynamic apply works the same way. Issue
+[#1383](https://github.com/metacontroller/metacontroller/issues/1383) gives
+more information.
+
+Each desired child must have a `metadata.name`. Server-side apply does not
+support `metadata.generateName`. Metacontroller returns an error for a desired
+child without a name. It does not create this child.
+
+#### Managed Fields After the Create
+
+The API server records the fields of a create request in a `managedFields`
+entry. This entry has the `Update` operation. Server-side apply does not
+remove a field that another entry also owns. Thus Metacontroller sends a
+second request after the create. This JSON patch moves the fields of the
+`Update` entry into the `Apply` entry of Metacontroller. Then the next
+server-side apply can remove a field that the hook no longer returns.
+
+The JSON patch contains the `resourceVersion` of the child as a precondition.
+If another client changed the child, the API server returns a Conflict error.
+Then Metacontroller reads the child again and sends the JSON patch again. It
+does not change an object with a different UID. If the content of the child
+changed after the create, Metacontroller does not store a cache entry. Then
+the next sync examines the child.
+
+The create request has a different field manager. Its name is the server-side
+apply field manager with the suffix `-create`. The default is
+`metacontroller-create`. Sometimes the JSON patch fails. Then the sync fails,
+and the child keeps the `Update` entry of `metacontroller-create`. The next
+sync sees the child. It sends the JSON patch again before it updates the
+child. Metacontroller does not move other `Update` entries. For example, an
+`Update` entry of `metacontroller` from dynamic apply does not change.
+
+The `Update` entry can also contain fields with default values. The API
+server sets these values during the create. After the JSON patch,
+Metacontroller owns these fields. Sometimes the desired child does not contain
+these fields. Then the next server-side apply that changes the child removes
+them. After that, the API server sets the default values again.
+
+#### Permissions for the Create
+
+The create of a child with server-side apply needs these verbs on the child
+resource:
+
+- `create` for the create request.
+- `patch` for the JSON patch of the managed fields, and for server-side apply.
+- `get` to read the child again after a Conflict error.
+
+The default ClusterRole of the Helm chart and of the manifests in
+`manifests/production` gives all verbs on all resources. If you use a custom
+role, make sure that it gives these verbs. Without `get`, the JSON patch fails
+after a Conflict error. Then the next sync tries the JSON patch again.
+
 ### Recreate Update Methods with Server-Side Apply
 
 With the `Recreate` and `RollingRecreate` update methods, Metacontroller does
@@ -302,7 +370,11 @@ these steps for each child that exists:
 5. On the next sync, Metacontroller calls the hook again and creates the
    child from the new desired child. Usually the hook returns the same desired
    child. If the hook returns a different child, no dry-run examined it before
-   the delete.
+   the delete. Sometimes another client creates an object with the same name
+   after the delete. If this object is a matching orphan, a
+   CompositeController adopts it as usual. Otherwise
+   the create gets an AlreadyExists error, and Metacontroller does not change
+   this object.
 
 If the child changes after Metacontroller reads it, the API server returns a
 Conflict error for the dry-run or for the delete. Metacontroller does not
