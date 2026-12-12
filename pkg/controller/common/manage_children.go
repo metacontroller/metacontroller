@@ -453,6 +453,10 @@ func cacheEntryMatches(entry *lastUpdate, observed *unstructured.Unstructured, d
 		return false
 	case observed.GetGeneration() != entry.resourcegeneration:
 		return false
+	case entry.resourceversion != "" && observed.GetResourceVersion() == entry.resourceversion:
+		// The child did not change after Metacontroller stored the entry.
+		// Thus the hash of the owned fields is also the same.
+		return true
 	default:
 		// Another client can change or remove a field that Metacontroller
 		// applied. Such a change does not change the generation. Do this

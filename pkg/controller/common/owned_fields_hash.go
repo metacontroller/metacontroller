@@ -19,6 +19,7 @@ package common
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cespare/xxhash/v2"
@@ -65,6 +66,7 @@ func ownedFieldsHash(obj *unstructured.Unstructured, manager string) uint64 {
 			entry.Subresource == "" && entry.FieldsV1 != nil {
 			raw := entry.FieldsV1.GetRawBytes()
 			digest := xxhash.New()
+			_, _ = digest.WriteString(strconv.Itoa(len(raw)) + ":")
 			_, _ = digest.Write(raw)
 			labels, annotations := ownedMetadataKeys(raw)
 			writeOwnedValues(digest, "labels", labels, obj.GetLabels())
@@ -105,13 +107,21 @@ func fieldSetKeys(set map[string]json.RawMessage) []string {
 	return keys
 }
 
-// writeOwnedValues writes the values of keys in values to digest. A missing
-// key and a key with an empty value give different data.
+// writeOwnedValues writes the values of keys in values to digest. Each
+// record has the length of each part before the part. Thus a key or a value
+// that contains a separator cannot give the same data as other records. A
+// missing key and a key with an empty value give different data.
 func writeOwnedValues(digest *xxhash.Digest, kind string, keys []string, values map[string]string) {
+	writePart := func(part string) {
+		_, _ = digest.WriteString(strconv.Itoa(len(part)) + ":" + part)
+	}
+	writePart(kind)
+	_, _ = digest.WriteString(strconv.Itoa(len(keys)) + ":")
 	for _, key := range keys {
-		_, _ = digest.WriteString("\x00" + kind + "\x00" + key + "\x00")
+		writePart(key)
 		if value, ok := values[key]; ok {
-			_, _ = digest.WriteString("=" + value)
+			_, _ = digest.WriteString("+")
+			writePart(value)
 		} else {
 			_, _ = digest.WriteString("-")
 		}

@@ -147,7 +147,8 @@ func TestCacheEntryMatches(t *testing.T) {
 	metadataEntry := makeEntry(fieldManager, metav1.ManagedFieldsOperationApply, "",
 		`{"f:metadata":{"f:annotations":{"f:note":{}},"f:labels":{".":{},"f:app":{}}},"f:spec":{"f:key":{}}}`)
 	makeObservedWithMetadata := func(labels, annotations map[string]string) *unstructured.Unstructured {
-		obj := makeObserved(someUID, someGeneration, someResourceVersion, metadataEntry)
+		// A real change of the child gives a new resourceVersion.
+		obj := makeObserved(someUID, someGeneration, "rv-2", metadataEntry)
 		obj.SetLabels(labels)
 		obj.SetAnnotations(annotations)
 		return obj
@@ -158,7 +159,8 @@ func TestCacheEntryMatches(t *testing.T) {
 	dottedEntry := makeEntry(fieldManager, metav1.ManagedFieldsOperationApply, "",
 		`{"f:metadata":{"f:labels":{"f:app.kubernetes.io/name":{}}}}`)
 	makeObservedWithDottedLabel := func(value string) *unstructured.Unstructured {
-		obj := makeObserved(someUID, someGeneration, someResourceVersion, dottedEntry)
+		// A real change of the child gives a new resourceVersion.
+		obj := makeObserved(someUID, someGeneration, "rv-2", dottedEntry)
 		obj.SetLabels(map[string]string{"app.kubernetes.io/name": value})
 		return obj
 	}
