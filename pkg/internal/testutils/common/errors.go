@@ -49,3 +49,30 @@ func CountHandledErrors(t *testing.T) *atomic.Int32 {
 	})
 	return count
 }
+
+// RecordHandledErrors replaces the error handlers of utilruntime for the
+// duration of the test. It returns a function that gives the messages of the
+// errors that the handlers got. The rules of CountHandledErrors apply.
+func RecordHandledErrors(t *testing.T) func() []string {
+	t.Helper()
+	errorHandlersMu.Lock()
+	var mu sync.Mutex
+	var messages []string
+	original := utilruntime.ErrorHandlers
+	utilruntime.ErrorHandlers = []utilruntime.ErrorHandler{
+		func(_ context.Context, err error, _ string, _ ...interface{}) {
+			mu.Lock()
+			defer mu.Unlock()
+			messages = append(messages, err.Error())
+		},
+	}
+	t.Cleanup(func() {
+		utilruntime.ErrorHandlers = original
+		errorHandlersMu.Unlock()
+	})
+	return func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string{}, messages...)
+	}
+}
