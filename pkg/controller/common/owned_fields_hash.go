@@ -18,6 +18,7 @@ package common
 
 import (
 	"encoding/json"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,7 +32,13 @@ import (
 // server-side apply in obj. The hash has two parts:
 //   - The fieldsV1 of the managedFields entry of manager. This part shows
 //     which fields manager owns.
-//   - The live values of the labels and annotations that this entry owns.
+//   - The live values of the metadata fields that this entry owns: the
+//     labels, the annotations, the finalizers, and the owner references.
+//     For a finalizer, the hash shows only whether the finalizer is in the
+//     list. For an owner reference, the hash contains apiVersion, kind,
+//     name, controller, and blockOwnerDeletion. The function finds the owner
+//     reference by its UID. Other finalizers and owner references, and the
+//     order of the lists, do not change the hash.
 //
 // The function returns 0 if obj does not have such a managedFields entry.
 //
@@ -42,11 +49,12 @@ import (
 // field from the managedFields entry of Metacontroller. A status write or a
 // field of another field manager does not change this entry.
 //
-// A mutating admission webhook can change a label or an annotation that
-// Metacontroller owns during the update of another client. Then the API
-// server can keep the field in the entry of Metacontroller. The values part
-// of the hash finds such a change. The hash does not contain the spec. A
-// change of the spec changes the generation. For a kind without a
+// A mutating admission webhook can change a metadata field that
+// Metacontroller owns during the update of another client. For example, it
+// can remove a finalizer or change blockOwnerDeletion of an owner reference.
+// Then the API server can keep the field in the entry of Metacontroller. The
+// values part of the hash finds such a change. The hash does not contain the
+// spec. A change of the spec changes the generation. For a kind without a
 // generation, cacheEntryMatches uses the resourceVersion.
 //
 // ServerSideApply.Apply stores the hash of the object that the API server
@@ -68,30 +76,55 @@ func ownedFieldsHash(obj *unstructured.Unstructured, manager string) uint64 {
 			digest := xxhash.New()
 			_, _ = digest.WriteString(strconv.Itoa(len(raw)) + ":")
 			_, _ = digest.Write(raw)
-			labels, annotations := ownedMetadataKeys(raw)
-			writeOwnedValues(digest, "labels", labels, obj.GetLabels())
-			writeOwnedValues(digest, "annotations", annotations, obj.GetAnnotations())
+			owned := ownedMetadataFields(raw)
+			writeOwnedValues(digest, "labels", owned.labels, obj.GetLabels())
+			writeOwnedValues(digest, "annotations", owned.annotations, obj.GetAnnotations())
+			writeOwnedFinalizers(digest, owned.finalizers, obj.GetFinalizers())
+			writeOwnedOwnerReferences(digest, owned.ownerUIDs, obj.GetOwnerReferences())
 			return digest.Sum64()
 		}
 	}
 	return 0
 }
 
-// ownedMetadataKeys returns the label keys and the annotation keys in the
-// fieldsV1 JSON of a managedFields entry, for example
-// {"f:metadata":{"f:labels":{"f:app":{}}}}. The keys are sorted. If the JSON
-// is not valid, the function returns no keys.
-func ownedMetadataKeys(fieldsV1 []byte) (labels, annotations []string) {
+// ownedMetadata contains the metadata fields that a managedFields entry owns.
+// Each list is sorted.
+type ownedMetadata struct {
+	labels      []string
+	annotations []string
+	finalizers  []string
+	ownerUIDs   []string
+}
+
+// ownedMetadataFields returns the label keys, the annotation keys, the
+// finalizers, and the owner reference UIDs in the fieldsV1 JSON of a
+// managedFields entry. For example:
+//
+//	{"f:metadata":{"f:labels":{"f:app":{}},
+//	  "f:finalizers":{"v:\"example.com/cleanup\"":{}},
+//	  "f:ownerReferences":{"k:{\"uid\":\"parent-uid\"}":{}}}}
+//
+// If the JSON is not valid, the function returns no fields. If the JSON in
+// the key of a finalizer or an owner reference is not valid, the function
+// ignores this key.
+func ownedMetadataFields(fieldsV1 []byte) ownedMetadata {
 	var fields struct {
 		Metadata struct {
-			Labels      map[string]json.RawMessage `json:"f:labels"`
-			Annotations map[string]json.RawMessage `json:"f:annotations"`
+			Labels          map[string]json.RawMessage `json:"f:labels"`
+			Annotations     map[string]json.RawMessage `json:"f:annotations"`
+			Finalizers      map[string]json.RawMessage `json:"f:finalizers"`
+			OwnerReferences map[string]json.RawMessage `json:"f:ownerReferences"`
 		} `json:"f:metadata"`
 	}
 	if err := json.Unmarshal(fieldsV1, &fields); err != nil {
-		return nil, nil
+		return ownedMetadata{}
 	}
-	return fieldSetKeys(fields.Metadata.Labels), fieldSetKeys(fields.Metadata.Annotations)
+	return ownedMetadata{
+		labels:      fieldSetKeys(fields.Metadata.Labels),
+		annotations: fieldSetKeys(fields.Metadata.Annotations),
+		finalizers:  finalizerKeys(fields.Metadata.Finalizers),
+		ownerUIDs:   ownerReferenceKeys(fields.Metadata.OwnerReferences),
+	}
 }
 
 // fieldSetKeys returns the sorted map keys of a fieldsV1 map. A map key has
@@ -107,23 +140,117 @@ func fieldSetKeys(set map[string]json.RawMessage) []string {
 	return keys
 }
 
+// finalizerKeys returns the sorted finalizer names of a fieldsV1 set. A
+// finalizer key has the prefix "v:" and a JSON string, for example
+// v:"example.com/cleanup".
+func finalizerKeys(set map[string]json.RawMessage) []string {
+	names := make([]string, 0, len(set))
+	for k := range set {
+		value, ok := strings.CutPrefix(k, "v:")
+		if !ok {
+			continue
+		}
+		var name string
+		if err := json.Unmarshal([]byte(value), &name); err != nil {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// ownerReferenceKeys returns the sorted owner reference UIDs of a fieldsV1
+// list. An owner reference key has the prefix "k:" and a JSON object, for
+// example k:{"uid":"parent-uid"}.
+func ownerReferenceKeys(set map[string]json.RawMessage) []string {
+	uids := make([]string, 0, len(set))
+	for k := range set {
+		value, ok := strings.CutPrefix(k, "k:")
+		if !ok {
+			continue
+		}
+		var key struct {
+			UID string `json:"uid"`
+		}
+		if err := json.Unmarshal([]byte(value), &key); err != nil {
+			continue
+		}
+		uids = append(uids, key.UID)
+	}
+	sort.Strings(uids)
+	return uids
+}
+
+// writePart writes part to digest with the length of part before it. Thus a
+// part that contains a separator cannot give the same data as other parts.
+func writePart(digest *xxhash.Digest, part string) {
+	_, _ = digest.WriteString(strconv.Itoa(len(part)) + ":" + part)
+}
+
 // writeOwnedValues writes the values of keys in values to digest. Each
 // record has the length of each part before the part. Thus a key or a value
 // that contains a separator cannot give the same data as other records. A
 // missing key and a key with an empty value give different data.
 func writeOwnedValues(digest *xxhash.Digest, kind string, keys []string, values map[string]string) {
-	writePart := func(part string) {
-		_, _ = digest.WriteString(strconv.Itoa(len(part)) + ":" + part)
-	}
-	writePart(kind)
+	writePart(digest, kind)
 	_, _ = digest.WriteString(strconv.Itoa(len(keys)) + ":")
 	for _, key := range keys {
-		writePart(key)
+		writePart(digest, key)
 		if value, ok := values[key]; ok {
 			_, _ = digest.WriteString("+")
-			writePart(value)
+			writePart(digest, value)
 		} else {
 			_, _ = digest.WriteString("-")
 		}
 	}
+}
+
+// writeOwnedFinalizers writes to digest whether each owned finalizer is in
+// the live list of finalizers.
+func writeOwnedFinalizers(digest *xxhash.Digest, owned, live []string) {
+	present := make(map[string]bool, len(live))
+	for _, name := range live {
+		present[name] = true
+	}
+	writePart(digest, "finalizers")
+	_, _ = digest.WriteString(strconv.Itoa(len(owned)) + ":")
+	for _, name := range owned {
+		writePart(digest, name)
+		if present[name] {
+			_, _ = digest.WriteString("+")
+		} else {
+			_, _ = digest.WriteString("-")
+		}
+	}
+}
+
+// writeOwnedOwnerReferences writes to digest the live values of each owned
+// owner reference. The function finds the live owner reference by its UID.
+func writeOwnedOwnerReferences(digest *xxhash.Digest, ownedUIDs []string, live []metav1.OwnerReference) {
+	writePart(digest, "ownerReferences")
+	_, _ = digest.WriteString(strconv.Itoa(len(ownedUIDs)) + ":")
+	for _, uid := range ownedUIDs {
+		writePart(digest, uid)
+		index := slices.IndexFunc(live, func(ref metav1.OwnerReference) bool { return string(ref.UID) == uid })
+		if index < 0 {
+			_, _ = digest.WriteString("-")
+			continue
+		}
+		ref := live[index]
+		_, _ = digest.WriteString("+")
+		writePart(digest, ref.APIVersion)
+		writePart(digest, ref.Kind)
+		writePart(digest, ref.Name)
+		writePart(digest, boolPointerString(ref.Controller))
+		writePart(digest, boolPointerString(ref.BlockOwnerDeletion))
+	}
+}
+
+// boolPointerString returns "nil", "true", or "false".
+func boolPointerString(value *bool) string {
+	if value == nil {
+		return "nil"
+	}
+	return strconv.FormatBool(*value)
 }

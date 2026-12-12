@@ -398,7 +398,9 @@ func TestCacheEntryMatches(t *testing.T) {
 		{
 			name:        "entry of our manager without fieldsV1 is ignored → match",
 			cachedEntry: entryWithOwnedHash(0),
-			observed: makeObserved(someUID, someGeneration, someResourceVersion,
+			// A different resourceVersion stops the resourceVersion
+			// shortcut. Thus cacheEntryMatches calculates ownedFieldsHash.
+			observed: makeObserved(someUID, someGeneration, "rv-2",
 				metav1.ManagedFieldsEntry{Manager: fieldManager, Operation: metav1.ManagedFieldsOperationApply}),
 			desiredHash: someHash,
 			wantMatch:   true,

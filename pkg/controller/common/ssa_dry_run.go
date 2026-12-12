@@ -40,7 +40,9 @@ type ssaDryRunResult struct {
 	equal bool
 	// ownershipChanges is true if the apply changes the managedFields entry
 	// of Metacontroller. For example, Metacontroller becomes an owner of a
-	// field that another field manager set to the desired value.
+	// field that another field manager set to the desired value. The field
+	// can be true only if equal is true. If equal is false, ownershipChanges
+	// is always false.
 	ownershipChanges bool
 }
 
@@ -60,9 +62,12 @@ func ssaDryRunMatches(ctx context.Context, client *dynamicclientset.ResourceClie
 	if observed.GetUID() != dryRunPatched.GetUID() {
 		return ssaDryRunResult{}, fmt.Errorf("UID changed during dry run for server-side apply, expected UID %s but got UID %s", observed.GetUID(), dryRunPatched.GetUID())
 	}
+	equal := DeepEqual(sanitizeForSSACompare(dryRunPatched).UnstructuredContent(), sanitizeForSSACompare(observed).UnstructuredContent())
+	// The callers use ownershipChanges only if equal is true. Thus the
+	// function calculates the hashes only in this case.
 	return ssaDryRunResult{
-		equal:            DeepEqual(sanitizeForSSACompare(dryRunPatched).UnstructuredContent(), sanitizeForSSACompare(observed).UnstructuredContent()),
-		ownershipChanges: ownedFieldsHash(dryRunPatched, fieldManager) != ownedFieldsHash(observed, fieldManager),
+		equal:            equal,
+		ownershipChanges: equal && ownedFieldsHash(dryRunPatched, fieldManager) != ownedFieldsHash(observed, fieldManager),
 	}, nil
 }
 

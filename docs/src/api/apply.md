@@ -326,6 +326,17 @@ Metacontroller keeps the child and logs the error. It does not own the fields
 of the other field managers. Thus it does not find a later change of such a
 field.
 
+After such an error, Metacontroller stores a cache entry for the child. It
+does not send the in-place apply again until the desired child changes, the
+generation of the child changes, or another client changes a field that
+Metacontroller applied. For a child kind without a generation, each change of
+the child causes a new try. A new UID of the child also causes a new try. A
+change of the admission policy does not cause a new try. In this case, the
+rollout check of a rolling update also does not cause a new try, because the
+values of the child match the desired child. After you change the
+policy, restart Metacontroller. Metacontroller keeps the cache in memory
+only, so the restart removes the cache entry.
+
 If the child changes after Metacontroller reads it, the API server returns a
 Conflict error for the dry-run, for the apply in step 2, or for the delete.
 Metacontroller does not delete the child. It tries the sync again after a delay.
@@ -386,9 +397,9 @@ admission webhook can return such an error. Metacontroller does not try again
 until the desired child changes, the generation of the child changes, or
 another client changes a field that Metacontroller applied. For a child kind
 with a generation, a change to only the status of the child does not cause a
-new try. A change to a label or an annotation causes a new try only if
-Metacontroller applied this label or annotation. Some kinds have no
-generation, for example a ConfigMap. For these kinds, each change of the
+new try. A change to a label, an annotation, a finalizer, or an owner
+reference causes a new try only if Metacontroller applied this field. Some
+kinds have no generation, for example a ConfigMap. For these kinds, each change of the
 child causes a new try. A new UID of the child or a restart of Metacontroller
 also causes a new try. In a rolling update, the rollout check sends its own
 dry-run. The check runs for a child on the latest revision while the rollout

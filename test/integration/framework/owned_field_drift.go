@@ -70,7 +70,8 @@ type OwnedFieldDriftCase struct {
 // RunOwnedFieldDrift tests issue 1393. The hook returns a child with a label.
 // Then another client changes this label. The label change does not change
 // the generation of the child. Metacontroller must apply the desired child
-// again and set the label back to the hook value.
+// again and set the label back to the hook value. The InPlace method must
+// keep the child. The Recreate methods must replace the child.
 //
 // If LabelFromOtherClientFirst is true, another client sets the label to the
 // desired value before the hook returns the label. The test then waits until
@@ -163,6 +164,12 @@ func (f *Fixture) RunOwnedFieldDrift(tc OwnedFieldDriftCase) {
 		t.Fatal(err)
 	}
 
+	// The update dry run sets the label back, so its result is different from
+	// the child. The InPlace method applies the desired child to the same
+	// child. The Recreate methods delete the child and create a new child.
+	// The update of the other client does not change the UID. Thus for the
+	// Recreate methods, the test waits for a new UID.
+	recreate := tc.Method == v1alpha1.ChildUpdateRecreate || tc.Method == v1alpha1.ChildUpdateRollingRecreate
 	t.Logf("Waiting until Metacontroller sets the label back...")
 	if err := f.Wait(func() (bool, error) {
 		child, err := children.Get(context.TODO(), ownedFieldDriftChildName, metav1.GetOptions{})
@@ -173,7 +180,19 @@ func (f *Fixture) RunOwnedFieldDrift(tc OwnedFieldDriftCase) {
 		if err != nil {
 			return false, err
 		}
-		return child.GetLabels()[ownedFieldDriftLabel] == ownedFieldDriftDesired, nil
+		if child.GetLabels()[ownedFieldDriftLabel] != ownedFieldDriftDesired {
+			return false, nil
+		}
+		if recreate {
+			// The original child with the desired label shows an in-place
+			// apply. The Recreate methods must not do this, so wait for a
+			// new child.
+			return child.GetUID() != originalUID, nil
+		}
+		if child.GetUID() != originalUID {
+			t.Fatalf("Metacontroller replaced the child: UID %s, expected UID %s", child.GetUID(), originalUID)
+		}
+		return true, nil
 	}); err != nil {
 		t.Fatalf("Metacontroller did not set the label %q back to %q: %v", ownedFieldDriftLabel, ownedFieldDriftDesired, err)
 	}

@@ -23,6 +23,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 )
 
 func newOwnedAnnotationsChild(annotations map[string]string) *unstructured.Unstructured {
@@ -147,5 +148,117 @@ func TestLastUpdateCacheEntryMatches_whenEntryChanged_keepsNewEntry(t *testing.T
 	}
 	if oldEntry.resourceversion != "rv-old" {
 		t.Errorf("expected no change of the old entry, got %q", oldEntry.resourceversion)
+	}
+}
+
+const ownedFinalizerAndOwnerFieldsV1 = `{"f:metadata":{"f:finalizers":{".":{},"v:\"example.com/cleanup\"":{}},` +
+	`"f:ownerReferences":{".":{},"k:{\"uid\":\"parent-uid\"}":{}}}}`
+
+// newOwnedFinalizerChild returns a child with an owned finalizer and an owned
+// owner reference. The generation and the managedFields are always the same.
+func newOwnedFinalizerChild(finalizers []string, refs []metav1.OwnerReference) *unstructured.Unstructured {
+	obj := NewDefaultUnstructured()
+	obj.SetUID("child-uid")
+	obj.SetGeneration(2)
+	obj.SetResourceVersion("rv-1")
+	obj.SetManagedFields([]metav1.ManagedFieldsEntry{{
+		Manager:    "metacontroller",
+		Operation:  metav1.ManagedFieldsOperationApply,
+		FieldsType: "FieldsV1",
+		FieldsV1:   metav1.NewFieldsV1(ownedFinalizerAndOwnerFieldsV1),
+	}})
+	obj.SetFinalizers(finalizers)
+	obj.SetOwnerReferences(refs)
+	return obj
+}
+
+func ownedParentRef(blockOwnerDeletion bool) metav1.OwnerReference {
+	return metav1.OwnerReference{
+		APIVersion:         "example.com/v1",
+		Kind:               "Parent",
+		Name:               "parent",
+		UID:                "parent-uid",
+		Controller:         ptr.To(true),
+		BlockOwnerDeletion: ptr.To(blockOwnerDeletion),
+	}
+}
+
+var otherRef = metav1.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "other", UID: "other-uid"}
+
+// A mutating admission webhook removes a finalizer that Metacontroller owns.
+// The generation and the managedFields do not change. The cache entry must
+// not match.
+func TestCacheEntryMatches_whenOwnedFinalizerRemoved_doesNotMatch(t *testing.T) {
+	stored := newOwnedFinalizerChild([]string{"example.com/cleanup"}, []metav1.OwnerReference{ownedParentRef(true)})
+	entry := &lastUpdate{hash: 1, resourcegeneration: 2, resourceversion: "rv-1", uid: "child-uid",
+		ownedFieldsHash: ownedFieldsHash(stored, "metacontroller")}
+	observed := newOwnedFinalizerChild(nil, []metav1.OwnerReference{ownedParentRef(true)})
+	// A new resourceVersion stops the resourceVersion shortcut.
+	observed.SetResourceVersion("rv-2")
+
+	if ownedFieldsHash(observed, "metacontroller") == entry.ownedFieldsHash {
+		t.Error("expected a different hash after the owned finalizer was removed")
+	}
+	if cacheEntryMatches(entry, observed, 1, "metacontroller") {
+		t.Error("expected no match after the owned finalizer was removed")
+	}
+}
+
+// A mutating admission webhook changes blockOwnerDeletion of the owner
+// reference that Metacontroller owns. The hash must change.
+func TestOwnedFieldsHash_whenOwnedOwnerReferenceChanged_returnsDifferentHash(t *testing.T) {
+	before := newOwnedFinalizerChild([]string{"example.com/cleanup"}, []metav1.OwnerReference{ownedParentRef(true)})
+	after := newOwnedFinalizerChild([]string{"example.com/cleanup"}, []metav1.OwnerReference{ownedParentRef(false)})
+	noFlag := ownedParentRef(true)
+	noFlag.BlockOwnerDeletion = nil
+	withoutFlag := newOwnedFinalizerChild([]string{"example.com/cleanup"}, []metav1.OwnerReference{noFlag})
+	removed := newOwnedFinalizerChild([]string{"example.com/cleanup"}, nil)
+
+	hashes := map[uint64]string{}
+	for name, obj := range map[string]*unstructured.Unstructured{"true": before, "false": after, "nil": withoutFlag, "removed": removed} {
+		hash := ownedFieldsHash(obj, "metacontroller")
+		if other, ok := hashes[hash]; ok {
+			t.Errorf("expected different hashes for %s and %s", name, other)
+		}
+		hashes[hash] = name
+	}
+}
+
+// Other finalizers and owner references, and the order of the lists, do not
+// change the hash. Metacontroller does not own these entries.
+func TestOwnedFieldsHash_whenUnrelatedEntriesOrOrderChange_returnsSameHash(t *testing.T) {
+	base := ownedFieldsHash(newOwnedFinalizerChild([]string{"example.com/cleanup"}, []metav1.OwnerReference{ownedParentRef(true)}), "metacontroller")
+
+	cases := map[string]*unstructured.Unstructured{
+		"other finalizer added": newOwnedFinalizerChild([]string{"example.com/cleanup", "other.example.com/keep"},
+			[]metav1.OwnerReference{ownedParentRef(true)}),
+		"other owner reference added": newOwnedFinalizerChild([]string{"example.com/cleanup"},
+			[]metav1.OwnerReference{ownedParentRef(true), otherRef}),
+		"lists in a different order": newOwnedFinalizerChild([]string{"other.example.com/keep", "example.com/cleanup"},
+			[]metav1.OwnerReference{otherRef, ownedParentRef(true)}),
+	}
+	for name, obj := range cases {
+		if got := ownedFieldsHash(obj, "metacontroller"); got != base {
+			t.Errorf("%s: expected the same hash", name)
+		}
+	}
+}
+
+// A key with JSON that is not valid does not stop the function. The function
+// ignores this key.
+func TestOwnedFieldsHash_whenKeyIsNotValidJSON_ignoresKey(t *testing.T) {
+	obj := newOwnedFinalizerChild([]string{"example.com/cleanup"}, []metav1.OwnerReference{ownedParentRef(true)})
+	obj.SetManagedFields([]metav1.ManagedFieldsEntry{{
+		Manager:   "metacontroller",
+		Operation: metav1.ManagedFieldsOperationApply,
+		FieldsV1:  metav1.NewFieldsV1(`{"f:metadata":{"f:finalizers":{"v:not-json":{}},"f:ownerReferences":{"k:{bad":{}}}}`),
+	}})
+
+	if ownedFieldsHash(obj, "metacontroller") == 0 {
+		t.Error("expected a hash for an entry of the manager")
+	}
+	owned := ownedMetadataFields(obj.GetManagedFields()[0].FieldsV1.GetRawBytes())
+	if len(owned.finalizers) != 0 || len(owned.ownerUIDs) != 0 {
+		t.Errorf("expected no owned finalizers and owner references, got %+v", owned)
 	}
 }

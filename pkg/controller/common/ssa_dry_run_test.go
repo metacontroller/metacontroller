@@ -234,6 +234,27 @@ func TestSSADryRunMatches_whenOnlyOwnershipChanges_returnsEqualAndOwnershipChang
 	}
 }
 
+// The dry run changes the values of the child and the managedFields. The
+// callers do not use ownershipChanges in this case. Thus the result must not
+// show an ownership change.
+func TestSSADryRunMatches_whenNotEqual_returnsNoOwnershipChange(t *testing.T) {
+	f := newSSATestFixture(t)
+	parent := newTestParent()
+	desired := newDesiredChild("child-diff-ownership", "new")
+	observed := withOwnedFields(newObservedChild(parent, newDesiredChild("child-diff-ownership", "old"), 1), `{"f:spec":{"f:key":{}}}`)
+	dryRunResult := withOwnedFields(newObservedChild(parent, desired, 2), `{"f:metadata":{"f:labels":{"f:app":{}}},"f:spec":{"f:key":{}}}`)
+	f.patchResult = func() (*unstructured.Unstructured, error) { return dryRunResult.DeepCopy(), nil }
+
+	result, err := ssaDryRunMatches(context.Background(), f.client, "metacontroller", observed, desired)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.equal || result.ownershipChanges {
+		t.Errorf("expected not equal and no ownership change, got %+v", result)
+	}
+}
+
 func TestSSADryRunMatches_whenCalled_sendsResourceVersionAsPrecondition(t *testing.T) {
 	f := newSSATestFixture(t)
 	parent := newTestParent()
