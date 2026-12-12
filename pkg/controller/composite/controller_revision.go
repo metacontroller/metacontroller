@@ -260,7 +260,7 @@ func (pc *parentController) manageRevisions(ctx context.Context, parent *unstruc
 			opts := metav1.DeleteOptions{
 				Preconditions: &metav1.Preconditions{UID: &uid},
 			}
-			logging.Logger.Info("Deleting ControllerRevision", "parent_kind", parent.GetKind(), "parent", parent, "name", revision.GetName())
+			logging.Logger.Info("Deleting ControllerRevision", "parent_kind", parent.GetKind(), "parent", logging.Ref(parent), "name", revision.GetName())
 			if err := client.Delete(ctx, revision.Name, opts); err != nil {
 				return fmt.Errorf("can't delete ControllerRevision %v for %v %v/%v: %w", revision.Name, pc.parentResource.Kind, parent.GetNamespace(), parent.GetName(), err)
 			}
@@ -283,10 +283,10 @@ func (pc *parentController) manageRevisions(ctx context.Context, parent *unstruc
 			if err != nil {
 				return fmt.Errorf("can't update ControllerRevision %v for %v %v/%v: %w", revision.Name, pc.parentResource.Kind, parent.GetNamespace(), parent.GetName(), err)
 			}
-			logging.Logger.Info("ControllerRevision updated", "parent_kind", parent.GetKind(), "parent", parent, "name", revision.GetName(), "resource_version", updated.GetResourceVersion())
+			logging.Logger.Info("ControllerRevision updated", "parent_kind", parent.GetKind(), "parent", logging.Ref(parent), "name", revision.GetName(), "resource_version", updated.GetResourceVersion())
 		} else {
 			// Create
-			logging.Logger.Info("Creating ControllerRevision", "parent_kind", parent.GetKind(), "parent", parent, "name", revision.GetName())
+			logging.Logger.Info("Creating ControllerRevision", "parent_kind", parent.GetKind(), "parent", logging.Ref(parent), "name", revision.GetName())
 			_, err := client.Create(ctx, revision, metav1.CreateOptions{})
 			if apierrors.IsAlreadyExists(err) {
 				var selector labels.Selector

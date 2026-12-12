@@ -446,12 +446,12 @@ func (rm *Manager) onRelatedDelete(obj interface{}) {
 	if !ok {
 		tombstone, ok := obj.(clientgo_cache.DeletedFinalStateUnknown)
 		if !ok {
-			utilruntime.HandleError(fmt.Errorf("couldn't get object from tombstone %+v", obj))
+			utilruntime.HandleError(fmt.Errorf("couldn't get object from tombstone: unexpected type %T", obj))
 			return
 		}
 		related, ok = tombstone.Obj.(*unstructured.Unstructured)
 		if !ok {
-			utilruntime.HandleError(fmt.Errorf("tombstone contained object that is not *unstructured.Unstructured %#v", obj))
+			utilruntime.HandleError(fmt.Errorf("tombstone %q contained object of type %T, not *unstructured.Unstructured", tombstone.Key, tombstone.Obj))
 			return
 		}
 	}

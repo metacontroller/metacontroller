@@ -147,7 +147,7 @@ func adoptOrphanedRevision(ctx context.Context, client mcclient.ControllerRevisi
 	adopted.ParentPatch = revision.ParentPatch
 	adopted.Children = revision.Children
 
-	logging.Logger.Info("Adopting orphaned ControllerRevision", "parent_kind", parent.GetKind(), "parent", parent, "name", revision.GetName())
+	logging.Logger.Info("Adopting orphaned ControllerRevision", "parent_kind", parent.GetKind(), "parent", logging.Ref(parent), "name", revision.GetName())
 	_, err = client.Update(ctx, adopted, metav1.UpdateOptions{})
 	return err
 }

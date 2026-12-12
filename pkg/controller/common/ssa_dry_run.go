@@ -110,7 +110,7 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 	equal, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
 	switch {
 	case err == nil && equal:
-		logging.Logger.Info("Skipping delete and recreate, no changes detected in dry run", "parent", op.parent, "child", op.desired)
+		logging.Logger.Info("Skipping delete and recreate, no changes detected in dry run", "parent", logging.Ref(op.parent), "child", logging.Ref(op.desired))
 		return ssaRecreateKeep, nil
 	case err == nil:
 		// The update changes the child. Examine the create below.
@@ -120,13 +120,13 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 		// request this change. Limit: another client can cause the Invalid
 		// error, for example if it lowers activeDeadlineSeconds of a Pod.
 		// Then the child keeps the value of that client. See issue 1376.
-		logging.Logger.Info("Dry run rejected the update for server-side apply, but the desired child did not change since the last apply, keeping the child", "parent", op.parent, "child", op.desired, "reason", err.Error())
+		logging.Logger.Info("Dry run rejected the update for server-side apply, but the desired child did not change since the last apply, keeping the child", "parent", logging.Ref(op.parent), "child", logging.Ref(op.desired), "reason", err.Error())
 		return ssaRecreateKeep, nil
 	case apierrors.IsInvalid(err):
 		// The API server rejects an update that changes an immutable field,
 		// for example the spec of a Pod. A new child can have this change. The
 		// create dry run below examines if the desired child is valid.
-		logging.Logger.Info("Dry run rejected the update for server-side apply, examining the create of a new child", "parent", op.parent, "child", op.desired, "reason", err.Error())
+		logging.Logger.Info("Dry run rejected the update for server-side apply, examining the create of a new child", "parent", logging.Ref(op.parent), "child", logging.Ref(op.desired), "reason", err.Error())
 	case apierrors.IsConflict(err) || apierrors.IsNotFound(err):
 		// The child changed or is not available after we read it. The
 		// informer can filter the event, for example for a status change. A
@@ -136,15 +136,15 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 		// sync creates it.
 		return ssaRecreateKeep, fmt.Errorf("child changed or not found during dry run for server-side apply: %w", err)
 	case apierrors.IsBadRequest(err) || apierrors.IsForbidden(err):
-		logging.Logger.Error(err, "Dry run failed due to bad request or forbidden error, this likely means the desired object is invalid or would be rejected by admission controllers, skipping update to avoid potential delete of existing child", "parent", op.parent, "child", op.desired)
+		logging.Logger.Error(err, "Dry run failed due to bad request or forbidden error, this likely means the desired object is invalid or would be rejected by admission controllers, skipping update to avoid potential delete of existing child", "parent", logging.Ref(op.parent), "child", logging.Ref(op.desired))
 		return ssaRecreateKeepNotApplied, nil
 	default:
-		logging.Logger.Error(err, "Dry run failed for server-side apply, retrying on next reconciliation loop to avoid potential delete of existing child if the error is transient", "parent", op.parent, "child", op.desired)
+		logging.Logger.Error(err, "Dry run failed for server-side apply, retrying on next reconciliation loop to avoid potential delete of existing child if the error is transient", "parent", logging.Ref(op.parent), "child", logging.Ref(op.desired))
 		return ssaRecreateKeep, fmt.Errorf("dry run failed for server-side apply: %w", err)
 	}
 
 	if err := ssaCreateDryRun(ctx, h.client, h.ssaOptions.FieldManager, op.desired); err != nil {
-		logging.Logger.Error(err, "Create dry run failed for server-side apply, keeping the existing child", "parent", op.parent, "child", op.desired)
+		logging.Logger.Error(err, "Create dry run failed for server-side apply, keeping the existing child", "parent", logging.Ref(op.parent), "child", logging.Ref(op.desired))
 		return ssaRecreateKeep, err
 	}
 	return ssaRecreateDelete, nil
@@ -183,7 +183,7 @@ func ssaCreateDryRun(ctx context.Context, client *dynamicclientset.ResourceClien
 	case isQuotaExceeded(err):
 		// The old child uses the quota while it exists. The delete gives the
 		// quota back, so the create after the delete can pass.
-		logging.Logger.Info("Create dry run exceeds a quota for server-side apply, the delete gives the quota back", "child", desired, "reason", err.Error())
+		logging.Logger.Info("Create dry run exceeds a quota for server-side apply, the delete gives the quota back", "child", logging.Ref(desired), "reason", err.Error())
 		return nil
 	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err), apierrors.IsForbidden(err):
 		return fmt.Errorf("the API server rejects the desired child as a new object: %w", err)
@@ -224,7 +224,7 @@ func isQuotaExceeded(err error) bool {
 // work queue tries the sync again after a delay. If the child is deleted, that
 // sync creates it.
 func deleteForSSARecreate(ctx context.Context, client *dynamicclientset.ResourceClient, op *ApplyOperation) error {
-	logging.Logger.Info("Deleting for update", "parent", op.parent, "child", op.desired, "reason", "Recreate update strategy selected")
+	logging.Logger.Info("Deleting for update", "parent", logging.Ref(op.parent), "child", logging.Ref(op.desired), "reason", "Recreate update strategy selected")
 	if err := client.Namespace(op.desired.GetNamespace()).Delete(ctx, op.desired.GetName(), ssaRecreateDeleteOptions(op.observed)); err != nil {
 		return fmt.Errorf("delete for server-side apply recreate failed: %w", err)
 	}
