@@ -47,16 +47,22 @@ var ssaTestOptions = &ApplyOptions{
 
 // ssaTestFixture has a fake client. The fake client answers each patch
 // request with the result of patchResult, and counts the requests. It answers
-// each create request with createErr, and keeps the request. It answers each
+// each create request with createErr, and keeps the request. If createErr is
+// nil and the request is not a dry run, the answer is the result of
+// createResult, or of newCreatedByApply if createResult is not set. It answers each
+// get request with the result of getResult, if it is set. It answers each
 // delete request with deleteErr, and keeps the delete options.
 type ssaTestFixture struct {
 	client        *dynamicclientset.ResourceClient
 	patchCount    int
 	dryRunCount   int
 	lastPatch     []byte
+	patchTypes    []types.PatchType
 	createCount   int
 	lastCreate    clientgotesting.CreateActionImpl
 	createErr     error
+	createResult  func(*unstructured.Unstructured) *unstructured.Unstructured
+	getResult     func() (*unstructured.Unstructured, error)
 	deleted       bool
 	deleteOptions metav1.DeleteOptions
 	deleteErr     error
@@ -72,6 +78,7 @@ func newSSATestFixture(t *testing.T) *ssaTestFixture {
 		f.patchCount++
 		if patch, ok := action.(clientgotesting.PatchActionImpl); ok {
 			f.lastPatch = patch.GetPatch()
+			f.patchTypes = append(f.patchTypes, patch.GetPatchType())
 			if len(patch.PatchOptions.DryRun) > 0 {
 				f.dryRunCount++
 			}
@@ -83,8 +90,22 @@ func newSSATestFixture(t *testing.T) *ssaTestFixture {
 		f.createCount++
 		if createAction, ok := action.(clientgotesting.CreateActionImpl); ok {
 			f.lastCreate = createAction
+			if f.createErr == nil && len(createAction.CreateOptions.DryRun) == 0 {
+				obj := createAction.GetObject().(*unstructured.Unstructured)
+				if f.createResult != nil {
+					return true, f.createResult(obj), nil
+				}
+				return true, newCreatedByApply(obj), nil
+			}
 		}
 		return true, nil, f.createErr
+	})
+	simpleDynClient.PrependReactor("get", "*", func(action clientgotesting.Action) (bool, runtime.Object, error) {
+		if f.getResult == nil {
+			return false, nil, nil
+		}
+		result, err := f.getResult()
+		return true, result, err
 	})
 	simpleDynClient.PrependReactor("delete", "*", func(action clientgotesting.Action) (bool, runtime.Object, error) {
 		f.deleted = true
@@ -126,6 +147,17 @@ func newObservedChild(parent, desired *unstructured.Unstructured, generation int
 	observed.SetResourceVersion("10")
 	observed.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "metacontroller", Operation: metav1.ManagedFieldsOperationApply}})
 	return observed
+}
+
+// newCreatedByApply returns obj with generation 1 and an Apply entry in the
+// managed fields. ssaTakeAppliedOwnership sends no patch for such an object.
+func newCreatedByApply(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	created := obj.DeepCopy()
+	created.SetUID(types.UID(obj.GetName() + "-uid"))
+	created.SetGeneration(1)
+	created.SetResourceVersion("10")
+	created.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "metacontroller", Operation: metav1.ManagedFieldsOperationApply}})
+	return created
 }
 
 func newAlreadyExists(name string) error {

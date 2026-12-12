@@ -280,6 +280,37 @@ When enabled, Metacontroller will:
 - Allow multiple controllers to modify different fields of the same resource without conflicts.
 - Automatically merge updates to associative lists like `containers`, `volumes`, and `ports` without deleting unexpected changes.
 
+### Create of a Child with Server-Side Apply
+
+Metacontroller sees only the children that the parent owns. If it does not
+see a desired child, it sends a create request. It does not send a
+server-side apply patch, because a forced patch changes an existing object.
+Thus Metacontroller does not change an object that has the name of the
+desired child if the parent does not own this object. The create request
+gets an AlreadyExists error, and the object does not change. This is the same
+as with dynamic apply. Issue
+[#1383](https://github.com/metacontroller/metacontroller/issues/1383) gives
+more information.
+
+The API server records the fields of a create request in a `managedFields`
+entry with the `Update` operation. Server-side apply does not remove a field
+that another entry also owns. This is also true for an entry with the same
+field manager. Thus Metacontroller sends a second request after the create.
+This JSON patch moves the fields of the `Update` entry into an entry with the
+`Apply` operation. The patch contains the `resourceVersion` of the child as a
+precondition. Then the next server-side apply can remove a field that the
+hook no longer returns.
+
+The `Update` entry can also contain fields that the API server sets to their
+default values during the create. After the JSON patch, Metacontroller owns
+these fields. The next server-side apply that changes the child removes these
+fields if the desired child does not contain them. Then the API server sets
+the default values again.
+
+If the JSON patch fails, the sync fails, and the child keeps the `Update`
+entry. Then a later server-side apply does not remove the fields of this
+entry.
+
 ### Recreate Update Methods with Server-Side Apply
 
 With the `Recreate` and `RollingRecreate` update methods, Metacontroller does
@@ -302,7 +333,9 @@ these steps for each child that exists:
 5. On the next sync, Metacontroller calls the hook again and creates the
    child from the new desired child. Usually the hook returns the same desired
    child. If the hook returns a different child, no dry-run examined it before
-   the delete.
+   the delete. If another client created an object with the same name after
+   the delete, the create gets an AlreadyExists error. Metacontroller does not
+   change this object.
 
 If the child changes after Metacontroller reads it, the API server returns a
 Conflict error for the dry-run or for the delete. Metacontroller does not

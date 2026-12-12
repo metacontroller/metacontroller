@@ -562,13 +562,31 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 					return nil
 				}
 			}
-			// we intentionally fall through to the server-side apply below, which will update or create the object as needed
+			// we intentionally fall through to the server-side apply below, which will update the object as needed
 		default:
 			return fmt.Errorf("invalid update strategy for %v: unknown method %q", h.client.Kind, method)
 		}
 	}
 
-	// create or update the object using server-side apply
+	if op.observed == nil {
+		// The informer shows only the children that the parent owns. Thus
+		// another object with this name can exist. ssaCreate does not change
+		// such an object (issue 1383).
+		logging.Logger.Info("Creating", "parent", op.parent, "child", op.desired)
+		created, err := ssaCreate(ctx, h.client.Namespace(op.desired.GetNamespace()), h.ssaOptions.FieldManager, op.desired)
+		if err != nil {
+			if apierrors.IsAlreadyExists(err) {
+				// Swallow the error since there's no point retrying if the child already exists
+				logging.Logger.Info("Failed to create child, child object already exists", "parent", op.parent, "child", op.desired)
+				return nil
+			}
+			return err
+		}
+		storeState(created.GetGeneration(), created.GetResourceVersion(), created.GetUID())
+		return nil
+	}
+
+	// update the object using server-side apply
 	patched, err := h.client.Namespace(op.desired.GetNamespace()).Patch(ctx, op.desired.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
 		FieldManager: h.ssaOptions.FieldManager,
 		Force:        ptr.To(true),
