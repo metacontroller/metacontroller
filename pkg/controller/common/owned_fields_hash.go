@@ -18,7 +18,6 @@ package common
 
 import (
 	"encoding/json"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -227,17 +226,23 @@ func writeOwnedFinalizers(digest *xxhash.Digest, owned, live []string) {
 
 // writeOwnedOwnerReferences writes to digest the live values of each owned
 // owner reference. The function finds the live owner reference by its UID.
+// If two live owner references have the same UID, the first one is used.
 func writeOwnedOwnerReferences(digest *xxhash.Digest, ownedUIDs []string, live []metav1.OwnerReference) {
+	// Add the references in reverse order. Thus the first reference with a
+	// UID replaces the later ones.
+	byUID := make(map[string]*metav1.OwnerReference, len(live))
+	for i := len(live) - 1; i >= 0; i-- {
+		byUID[string(live[i].UID)] = &live[i]
+	}
 	writePart(digest, "ownerReferences")
 	_, _ = digest.WriteString(strconv.Itoa(len(ownedUIDs)) + ":")
 	for _, uid := range ownedUIDs {
 		writePart(digest, uid)
-		index := slices.IndexFunc(live, func(ref metav1.OwnerReference) bool { return string(ref.UID) == uid })
-		if index < 0 {
+		ref, ok := byUID[uid]
+		if !ok {
 			_, _ = digest.WriteString("-")
 			continue
 		}
-		ref := live[index]
 		_, _ = digest.WriteString("+")
 		writePart(digest, ref.APIVersion)
 		writePart(digest, ref.Kind)

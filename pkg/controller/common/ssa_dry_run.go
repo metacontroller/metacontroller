@@ -221,9 +221,9 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 }
 
 // desiredUnchangedSinceLastApply returns true if the cache entry of the child
-// has the UID of observed and the hash of the desired child, and the entry
-// has applied. storeState in ServerSideApply.Apply stores such an entry. It
-// does this after a create or an apply of the child. It also does this after
+// has the UID of observed and the hash of the desired child. The applied
+// field of the entry must also be true. storeState in ServerSideApply.Apply
+// stores such an entry. It does this after a create or an apply of the child. It also does this after
 // a recreate decision that keeps the child (ssaRecreateKeep), and after an
 // in-place apply (ssaRecreateApply) that admission rejects. In these cases,
 // the values of the child match the desired child, or the Invalid dry run of

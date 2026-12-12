@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"sync/atomic"
+	"testing"
 
 	apiextensions "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -133,7 +134,7 @@ func (f *Fixture) RunOwnedFieldDrift(tc OwnedFieldDriftCase) {
 	if tc.LabelFromOtherClientFirst {
 		t.Logf("Setting the label with another client before the hook returns it...")
 		if err := f.Wait(func() (bool, error) {
-			return setLabel(children, ownedFieldDriftChildName, ownedFieldDriftDesired)
+			return setLabel(t, children, ownedFieldDriftChildName, originalUID, ownedFieldDriftDesired)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -157,9 +158,11 @@ func (f *Fixture) RunOwnedFieldDrift(tc OwnedFieldDriftCase) {
 		t.Fatalf("the field manager %q does not own the label %q on the original child: %v", ssaFieldManager, ownedFieldDriftLabel, err)
 	}
 
+	// setLabel stops the test if the child does not have the original UID.
+	// Thus the drift starts on the original child.
 	t.Logf("Changing the label with another client...")
 	if err := f.Wait(func() (bool, error) {
-		return setLabel(children, ownedFieldDriftChildName, ownedFieldDriftOther)
+		return setLabel(t, children, ownedFieldDriftChildName, originalUID, ownedFieldDriftOther)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -200,11 +203,15 @@ func (f *Fixture) RunOwnedFieldDrift(tc OwnedFieldDriftCase) {
 
 // setLabel sets the test label of an object to value with an update of
 // another field manager. It returns an error if the update fails. Then f.Wait
-// tries again.
-func setLabel(objects labelClient, name, value string) (bool, error) {
+// tries again. The object must have the UID uid. Else the test stops, because
+// Metacontroller replaced the original child.
+func setLabel(t *testing.T, objects labelClient, name string, uid types.UID, value string) (bool, error) {
 	object, err := objects.Get(context.TODO(), name, metav1.GetOptions{})
 	if err != nil {
 		return false, err
+	}
+	if object.GetUID() != uid {
+		t.Fatalf("Metacontroller replaced the child: UID %s, expected UID %s", object.GetUID(), uid)
 	}
 	labels := object.GetLabels()
 	if labels == nil {

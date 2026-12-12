@@ -244,6 +244,24 @@ func TestOwnedFieldsHash_whenUnrelatedEntriesOrOrderChange_returnsSameHash(t *te
 	}
 }
 
+// Two live owner references can have the same UID. The hash uses only the
+// first one.
+func TestOwnedFieldsHash_whenTwoOwnerReferencesHaveSameUID_usesFirst(t *testing.T) {
+	finalizers := []string{"example.com/cleanup"}
+	first, second := ownedParentRef(true), ownedParentRef(false)
+	onlyFirst := ownedFieldsHash(newOwnedFinalizerChild(finalizers, []metav1.OwnerReference{first}), "metacontroller")
+	onlySecond := ownedFieldsHash(newOwnedFinalizerChild(finalizers, []metav1.OwnerReference{second}), "metacontroller")
+	if onlyFirst == onlySecond {
+		t.Fatal("expected different hashes for the two owner references")
+	}
+	if got := ownedFieldsHash(newOwnedFinalizerChild(finalizers, []metav1.OwnerReference{first, second}), "metacontroller"); got != onlyFirst {
+		t.Error("expected the hash of the first owner reference")
+	}
+	if got := ownedFieldsHash(newOwnedFinalizerChild(finalizers, []metav1.OwnerReference{second, first}), "metacontroller"); got != onlySecond {
+		t.Error("expected the hash of the first owner reference, in the other order")
+	}
+}
+
 // A key with JSON that is not valid does not stop the function. The function
 // ignores this key.
 func TestOwnedFieldsHash_whenKeyIsNotValidJSON_ignoresKey(t *testing.T) {

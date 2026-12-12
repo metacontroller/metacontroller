@@ -347,6 +347,12 @@ func (c *LastUpdateCache) set(key string, method v1alpha1.ChildUpdateMethod, has
 	})
 }
 
+// swapEntry stores newEntry for key only if key still has oldEntry.
+// The function compares the pointers, so it does not replace a newer entry.
+func (c *LastUpdateCache) swapEntry(key string, oldEntry, newEntry *lastUpdate) bool {
+	return c.m.CompareAndSwap(key, oldEntry, newEntry)
+}
+
 // entryMatches returns cacheEntryMatches for entry, the entry of key. If the
 // entry matches and observed has a different resourceVersion, the function
 // stores a copy of the entry with the resourceVersion of observed. The match
@@ -362,7 +368,7 @@ func (c *LastUpdateCache) entryMatches(key string, entry *lastUpdate, observed *
 	if c != nil && resourceVersion != "" && resourceVersion != entry.resourceversion {
 		refreshed := *entry
 		refreshed.resourceversion = resourceVersion
-		c.CompareAndSwap(key, entry, &refreshed)
+		c.swapEntry(key, entry, &refreshed)
 	}
 	return true
 }
