@@ -83,6 +83,9 @@ type parentController struct {
 	doneCh   chan struct{}
 	stopOnce sync.Once
 	queue    workqueue.TypedRateLimitingInterface[string]
+	// rolloutBackoff gives the delay of the requeue after a temporary error of
+	// the rollout check. See syncRollingUpdate.
+	rolloutBackoff workqueue.TypedRateLimiter[string]
 
 	updateStrategy updateStrategyMap
 	childInformers *common.InformerMap
@@ -208,9 +211,10 @@ func newParentController(
 				Name: common.CompositeController.String() + "-" + cc.Name,
 			},
 		),
-		numWorkers:    numWorkers,
-		ssaOptions:    ssaOptions,
-		eventRecorder: eventRecorder,
+		rolloutBackoff: newRolloutBackoff(),
+		numWorkers:     numWorkers,
+		ssaOptions:     ssaOptions,
+		eventRecorder:  eventRecorder,
 		finalizer: finalizer.NewManager(
 			parentFinalizerName(cc.Name),
 			cc.Spec.Hooks.Finalize != nil,
@@ -270,7 +274,7 @@ func (pc *parentController) Start() {
 	parentHandlers := cache.ResourceEventHandlerFuncs{
 		AddFunc:    pc.enqueueParentObject,
 		UpdateFunc: pc.updateParentObject,
-		DeleteFunc: pc.enqueueParentObject,
+		DeleteFunc: pc.deleteParentObject,
 	}
 	if pc.cc.Spec.ResyncPeriodSeconds != nil {
 		// Use a custom resync period if requested. This only applies to the parent.
@@ -385,6 +389,15 @@ func (pc *parentController) processNextWorkItem(ctx context.Context) bool {
 
 	pc.queue.Forget(key)
 	return true
+}
+
+// deleteParentObject removes the backoff state of the rollout check for the
+// deleted parent. Then it adds the parent to the work queue.
+func (pc *parentController) deleteParentObject(obj interface{}) {
+	if key, err := common.KeyFunc(obj); err == nil && pc.rolloutBackoff != nil {
+		pc.rolloutBackoff.Forget(key)
+	}
+	pc.enqueueParentObject(obj)
 }
 
 func (pc *parentController) enqueueParentObject(obj interface{}) {

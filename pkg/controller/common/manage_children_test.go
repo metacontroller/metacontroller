@@ -115,10 +115,7 @@ func TestRevertObjectMetaSystemFields(t *testing.T) {
 	}
 }
 
-func TestIsCacheInvalid(t *testing.T) {
-	logging.InitLogging(&zap.Options{})
-
-	const cacheKey = "testgroup/TestKind/testns/testname"
+func TestCacheEntryMatches(t *testing.T) {
 	const someHash uint64 = 12345
 	const someUID = "uid-abc"
 	const someResourceVersion = "rv-1"
@@ -144,17 +141,17 @@ func TestIsCacheInvalid(t *testing.T) {
 		cachedEntry *lastUpdate // nil means no cache entry
 		observed    *unstructured.Unstructured
 		desiredHash uint64
-		wantInvalid bool
+		wantMatch   bool
 	}{
 		{
-			name:        "no cache entry → invalid",
+			name:        "no cache entry → no match",
 			cachedEntry: nil,
 			observed:    makeObserved(someUID, someGeneration, someResourceVersion),
 			desiredHash: someHash,
-			wantInvalid: true,
+			wantMatch:   false,
 		},
 		{
-			name: "UID changed → invalid",
+			name: "UID changed → no match",
 			cachedEntry: &lastUpdate{
 				hash:               someHash,
 				resourcegeneration: someGeneration,
@@ -163,10 +160,10 @@ func TestIsCacheInvalid(t *testing.T) {
 			},
 			observed:    makeObserved(someUID, someGeneration, someResourceVersion),
 			desiredHash: someHash,
-			wantInvalid: true,
+			wantMatch:   false,
 		},
 		{
-			name: "desired hash changed → invalid",
+			name: "desired hash changed → no match",
 			cachedEntry: &lastUpdate{
 				hash:               99999,
 				resourcegeneration: someGeneration,
@@ -175,10 +172,10 @@ func TestIsCacheInvalid(t *testing.T) {
 			},
 			observed:    makeObserved(someUID, someGeneration, someResourceVersion),
 			desiredHash: someHash,
-			wantInvalid: true,
+			wantMatch:   false,
 		},
 		{
-			name: "generation is 0 and resourceVersion changed → invalid",
+			name: "generation is 0 and resourceVersion changed → no match",
 			cachedEntry: &lastUpdate{
 				hash:               someHash,
 				resourcegeneration: 0,
@@ -187,10 +184,10 @@ func TestIsCacheInvalid(t *testing.T) {
 			},
 			observed:    makeObserved(someUID, 0, someResourceVersion),
 			desiredHash: someHash,
-			wantInvalid: true,
+			wantMatch:   false,
 		},
 		{
-			name: "generation changed → invalid",
+			name: "generation changed → no match",
 			cachedEntry: &lastUpdate{
 				hash:               someHash,
 				resourcegeneration: 1,
@@ -199,17 +196,17 @@ func TestIsCacheInvalid(t *testing.T) {
 			},
 			observed:    makeObserved(someUID, someGeneration, someResourceVersion),
 			desiredHash: someHash,
-			wantInvalid: true,
+			wantMatch:   false,
 		},
 		{
-			name:        "all fields match (generation > 0) → valid cache hit",
+			name:        "all fields match (generation > 0) → match",
 			cachedEntry: matchingCache,
 			observed:    makeObserved(someUID, someGeneration, someResourceVersion),
 			desiredHash: someHash,
-			wantInvalid: false,
+			wantMatch:   true,
 		},
 		{
-			name: "generation is 0 and resourceVersion matches → valid cache hit",
+			name: "generation is 0 and resourceVersion matches → match",
 			cachedEntry: &lastUpdate{
 				hash:               someHash,
 				resourcegeneration: 0,
@@ -218,10 +215,10 @@ func TestIsCacheInvalid(t *testing.T) {
 			},
 			observed:    makeObserved(someUID, 0, someResourceVersion),
 			desiredHash: someHash,
-			wantInvalid: false,
+			wantMatch:   true,
 		},
 		{
-			name: "generation is not changed, but resourceVersion changed → valid cache hit",
+			name: "generation is not changed, but resourceVersion changed → match",
 			cachedEntry: &lastUpdate{
 				hash:               someHash,
 				resourcegeneration: someGeneration,
@@ -230,19 +227,15 @@ func TestIsCacheInvalid(t *testing.T) {
 			},
 			observed:    makeObserved(someUID, someGeneration, someResourceVersion),
 			desiredHash: someHash,
-			wantInvalid: false,
+			wantMatch:   true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cache := NewLastUpdateCache()
-			if tt.cachedEntry != nil {
-				cache.Set(cacheKey, tt.cachedEntry.hash, tt.cachedEntry.resourcegeneration, tt.cachedEntry.resourceversion, tt.cachedEntry.uid)
-			}
-			got := isCacheInvalid(cache, cacheKey, tt.observed, tt.desiredHash)
-			if got != tt.wantInvalid {
-				t.Errorf("isCacheInvalid() = %v, want %v", got, tt.wantInvalid)
+			got := cacheEntryMatches(tt.cachedEntry, tt.observed, tt.desiredHash)
+			if got != tt.wantMatch {
+				t.Errorf("cacheEntryMatches() = %v, want %v", got, tt.wantMatch)
 			}
 		})
 	}

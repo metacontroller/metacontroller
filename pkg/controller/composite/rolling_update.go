@@ -17,22 +17,101 @@ limitations under the License.
 package composite
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"metacontroller/pkg/controller/common"
 	"metacontroller/pkg/controller/common/api"
+	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/util/workqueue"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+	dynamicclientset "metacontroller/pkg/dynamic/clientset"
 	dynamicdiscovery "metacontroller/pkg/dynamic/discovery"
 	dynamicobject "metacontroller/pkg/dynamic/object"
 )
 
 const updatedConditionType = "Updated"
 
-func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision, observedChildren api.ObjectMap) error {
+// rolloutRequeueDelay is the delay before Metacontroller syncs the parent
+// again when the rollout needs a sync and maybe no informer event comes.
+const rolloutRequeueDelay = 5 * time.Second
+
+// rolloutCheckErrorRequeueDelay is the delay before Metacontroller syncs the
+// parent again after a check error that is not temporary. A later try can get
+// the same error. But the live apply can succeed, for example if a webhook
+// rejects only dry-run requests. Then the next sync finds the child in the
+// cache. The long delay prevents many requests that get the same error. It is
+// also the maximum delay after a temporary error.
+const rolloutCheckErrorRequeueDelay = time.Minute
+
+// newRolloutBackoff returns the backoff for temporary errors of the rollout
+// check. The first delay is rolloutRequeueDelay. Each error of the same parent
+// doubles the delay, to a maximum of rolloutCheckErrorRequeueDelay. A
+// temporary error can stay for a long time, for example if an admission
+// webhook is not available.
+func newRolloutBackoff() workqueue.TypedRateLimiter[string] {
+	return workqueue.NewTypedItemExponentialFailureRateLimiter[string](rolloutRequeueDelay, rolloutCheckErrorRequeueDelay)
+}
+
+// rolloutCheckErrorDelay returns the delay of the requeue after the check
+// error err for the parent with key.
+func (pc *parentController) rolloutCheckErrorDelay(key string, err error) time.Duration {
+	if !isTemporaryCheckError(err) || pc.rolloutBackoff == nil {
+		return rolloutCheckErrorRequeueDelay
+	}
+	return pc.rolloutBackoff.When(key)
+}
+
+// childCheckError is an error from the check that examines if a child on
+// the latest revision is updated. It is an error from the API server or from
+// the transport. The error does not mean that the child is not updated. The
+// rollout syncs the parent again after a delay. The delay is short if the
+// error is temporary. See isTemporaryCheckError.
+type childCheckError struct {
+	err error
+}
+
+func (e *childCheckError) Error() string { return e.err.Error() }
+
+func (e *childCheckError) Unwrap() error { return e.err }
+
+// isTemporaryCheckError returns true if a later try of the check can pass
+// soon without a change of the child or of the desired child. Examples are a
+// timeout, too many requests, a server error, a Conflict after a status change
+// of the child, and an error from the transport. The function returns false
+// for other errors from the API server, for example BadRequest, Forbidden, or
+// Invalid. A later try can get the same error.
+func isTemporaryCheckError(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return true
+	}
+	switch {
+	case apierrors.IsTimeout(err), apierrors.IsServerTimeout(err), apierrors.IsTooManyRequests(err):
+		return true
+	case apierrors.IsConflict(err), apierrors.IsNotFound(err):
+		return true
+	}
+	return status.Status().Code >= 500
+}
+
+func (pc *parentController) syncRollingUpdate(ctx context.Context, parentRevisions []*parentRevision, observedChildren api.ObjectMap) error {
+	// Reset the backoff of the rollout check if the check has no error in
+	// this sync.
+	checkFailed := false
+	parentKey, keyErr := common.KeyFunc(parentRevisions[0].parent)
+	defer func() {
+		if !checkFailed && keyErr == nil && pc.rolloutBackoff != nil {
+			pc.rolloutBackoff.Forget(parentKey)
+		}
+	}()
+
 	// Reconcile the set of existing child claims in ControllerRevisions.
 	claimed := pc.syncRevisionClaims(parentRevisions)
 
@@ -68,12 +147,14 @@ func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision,
 				// The child wasn't observed, so we don't know if it'll match latest.
 				continue
 			}
-			updated, err := common.ApplyUpdate(child, desiredChild)
+			// Do not send a dry-run request here. This check is only an
+			// optimization, and it can run for many children on each sync.
+			upToDate, err := pc.childIsUpToDate(ctx, latest.parent, child, desiredChild, false)
 			if err != nil {
 				// We can't prove it'll be a no-op, so don't move it to latest.
 				continue
 			}
-			if common.DeepEqual(child, updated) {
+			if upToDate {
 				// This will be a no-op update, so move it immediately instead of
 				// waiting until the next sync. In addition to reducing unnecessary
 				// ControllerRevision updates, this helps ensure that the overall sync
@@ -110,7 +191,7 @@ func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision,
 			// We only continue to push more children into the latest revision if all
 			// the children already in the latest revision are happy, where "happy" is
 			// defined by the statusChecks in each child type's updateStrategy.
-			if err := pc.shouldContinueRolling(latest, observedChildren); err != nil {
+			if err := pc.shouldContinueRolling(ctx, latest, observedChildren); err != nil {
 				// Add status condition to explain what we're waiting for.
 				updatedCondition := &dynamicobject.StatusCondition{
 					Type:    updatedConditionType,
@@ -121,6 +202,18 @@ func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision,
 				if err := dynamicobject.SetCondition(latest.syncResult.Status, updatedCondition); err != nil {
 					return err
 				}
+				// A child that is not updated or not happy changes later, and
+				// the informer event starts the next sync. An error of the
+				// check can be temporary, and maybe no event comes. Do not
+				// return the error, because then ManageChildren does not run.
+				// For an error that a later try can also get, for example
+				// Forbidden from an admission webhook, use a long delay. For
+				// a temporary error, the delay increases after each error.
+				var checkErr *childCheckError
+				if errors.As(err, &checkErr) {
+					checkFailed = true
+					pc.enqueueParentObjectAfter(latest.parent, pc.rolloutCheckErrorDelay(parentKey, checkErr.err))
+				}
 				return nil
 			}
 
@@ -128,6 +221,21 @@ func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision,
 			// Remove it from all other revisions.
 			for _, pr := range parentRevisions[1:] {
 				pr.removeChild(apiGroup, kind, name)
+			}
+
+			// With server-side apply, the moved child can already match the
+			// latest desired child. This occurs after a restart of
+			// Metacontroller, because the cache is empty and the loop above
+			// sends no dry-run. Then Apply does not change the child, and the
+			// ControllerRevision update does not start a sync. A status change
+			// of the parent also does not start a sync if the controller sets
+			// ignoreStatusChanges. Thus sync the parent again after a delay.
+			// A dry-run for each candidate child
+			// can find such a child before the move. But it sends more
+			// requests on each sync while the rollout waits, and a requeue
+			// also covers other cases where Apply changes nothing.
+			if pc.ssaOptions != nil && pc.ssaOptions.Strategy == common.ApplyStrategyServerSideApply {
+				pc.enqueueParentObjectAfter(latest.parent, rolloutRequeueDelay)
 			}
 
 			// We've done our one move for this sync pass.
@@ -158,7 +266,7 @@ func (pc *parentController) syncRollingUpdate(parentRevisions []*parentRevision,
 	return nil
 }
 
-func (pc *parentController) shouldContinueRolling(latest *parentRevision, observedChildren api.ObjectMap) error {
+func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *parentRevision, observedChildren api.ObjectMap) error {
 	// We continue rolling only if all children claimed by the latest revision
 	// are updated and were observed in a "happy" state, according to the
 	// user-supplied, resource-specific status checks.
@@ -185,13 +293,20 @@ func (pc *parentController) shouldContinueRolling(latest *parentRevision, observ
 				return fmt.Errorf("child %v %v is being deleted", ck.Kind, name)
 			}
 			// Is this child up-to-date with what the latest revision wants?
-			// Apply the latest update to it and see if anything changes.
 			update := latest.desiredChildMap.FindGroupKindName(groupKind, name)
-			updated, err := common.ApplyUpdate(child, update)
+			upToDate, err := pc.childIsUpToDate(ctx, latest.parent, child, update, true)
 			if err != nil {
-				return fmt.Errorf("can't check if child %v %v is updated: %w", ck.Kind, name, err)
+				err = fmt.Errorf("can't check if child %v %v is updated: %w", ck.Kind, name, err)
+				// With dynamic apply, the check sends no request. Its error
+				// is local, for example a bad last-applied annotation.
+				// ManageChildren returns the same error, and the work queue
+				// tries again with a backoff.
+				if pc.ssaOptions == nil || pc.ssaOptions.Strategy != common.ApplyStrategyServerSideApply {
+					return err
+				}
+				return &childCheckError{err: err}
 			}
-			if !common.DeepEqual(child, updated) {
+			if !upToDate {
 				return fmt.Errorf("child %v %v is not updated yet", ck.Kind, name)
 			}
 			// For RollingInPlace, we should check ObservedGeneration (if possible)
@@ -237,6 +352,24 @@ func findObservedChild(observedChildren api.ObjectMap, parent *unstructured.Unst
 		return observedChildren.FindGroupKindName(groupKind, namespace+"/"+name)
 	}
 	return nil
+}
+
+// childIsUpToDate returns true if the observed child matches the desired
+// child. It uses the apply strategy of Metacontroller. If dryRun is true, it
+// can send a dry-run request to the API server.
+func (pc *parentController) childIsUpToDate(ctx context.Context, parent, observed, desired *unstructured.Unstructured, dryRun bool) (bool, error) {
+	// Only server-side apply sends requests, so only it needs a client.
+	var client *dynamicclientset.ResourceClient
+	if pc.ssaOptions != nil && pc.ssaOptions.Strategy == common.ApplyStrategyServerSideApply {
+		var err error
+		client, err = pc.dynClient.Kind(desired.GetAPIVersion(), desired.GetKind())
+		if err != nil {
+			return false, err
+		}
+	}
+	apiGroup, _ := common.ParseAPIVersion(desired.GetAPIVersion())
+	method := pc.updateStrategy.GetMethod(apiGroup, desired.GetKind())
+	return common.ChildIsUpToDate(ctx, client, pc.ssaOptions, method, parent, observed, desired, dryRun)
 }
 
 func (pc *parentController) syncRevisionClaims(parentRevisions []*parentRevision) childClaimMap {

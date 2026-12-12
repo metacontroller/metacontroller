@@ -69,7 +69,7 @@ const (
 	// ssaRecreateKeep keeps the child and stores a cache entry. Metacontroller
 	// does not examine the child again until the cache entry is not valid.
 	// For example, the desired child or the generation of the child changes.
-	// See isCacheInvalid.
+	// See cacheEntryMatches.
 	ssaRecreateKeep ssaRecreateDecision = iota
 	// ssaRecreateKeepNotApplied keeps the child, which does not have the
 	// desired child. The cache entry records this, so that a later Invalid
