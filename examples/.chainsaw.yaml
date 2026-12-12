@@ -1,0 +1,20 @@
+# Chainsaw configuration for the example e2e tests.
+# Run from the examples directory: chainsaw test bluegreen catset
+apiVersion: chainsaw.kyverno.io/v1alpha2
+kind: Configuration
+metadata:
+  name: metacontroller-examples
+spec:
+  timeouts:
+    apply: 30s
+    assert: 3m
+    cleanup: 3m
+    delete: 2m
+    error: 1m
+    exec: 1m
+  execution:
+    # All examples share one Metacontroller instance; run them one at a time.
+    parallel: 1
+  report:
+    format: JUNIT-TEST
+    name: chainsaw-report

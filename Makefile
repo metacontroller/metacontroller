@@ -16,6 +16,12 @@ ENVTEST_BIN_DIR := $(PWD)/test/integration/hack/bin
 PKGS = $(shell go list ./... | grep -v '/test/integration/\|/examples/')
 COVER_PKGS = $(shell echo ${PKGS} | tr " " ",")
 
+# Examples that have a Chainsaw test (chainsaw-test.yaml).
+CHAINSAW_TESTS ?= bluegreen catset
+CHAINSAW_REPORT_PATH ?= $(PWD)/hack/tmp/chainsaw
+comma := ,
+space := $(subst ,, )
+
 .PHONY: all
 all: lint unit-test
 
@@ -46,6 +52,13 @@ integration-test: test-setup
 	cd ./test/integration; \
 	KUBEBUILDER_ASSETS="$$assets" \
 	gotestsum -- -coverpkg="${COVER_PKGS}" -coverprofile=hack/tmp/integration-test-coverage.out ./... -timeout 5m -parallel 1
+
+# Run the Chainsaw e2e tests in examples/ against the current kubectl context.
+.PHONY: e2e-chainsaw
+e2e-chainsaw:
+	cd ./examples && chainsaw test --config .chainsaw.yaml \
+		--report-path "$(CHAINSAW_REPORT_PATH)" \
+		--test-dir $(subst $(space),$(comma),$(CHAINSAW_TESTS))
 
 .PHONY: test-tmp
 test-tmp:

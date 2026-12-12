@@ -160,12 +160,19 @@ jobs:
         run: |
           cd examples
           ./test.sh
+      # Proof of concept: the same examples as Chainsaw tests. See examples/.chainsaw.yaml.
+      - name: Run Chainsaw e2e tests
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: make e2e-chainsaw CHAINSAW_REPORT_PATH="${RUNNER_TEMP}/chainsaw"
       - name: Archive production artifacts
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: logs-${{ matrix.configuration.version }}-${{ matrix.configuration.variant }}
           path: |
             /tmp/metacontroller????/**
+            ${{ runner.temp }}/chainsaw/**
           retention-days: 5
       - name: Cleanup
         run: |
