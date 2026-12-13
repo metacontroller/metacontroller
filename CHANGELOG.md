@@ -1,3 +1,10 @@
+## [4.22.7](https://github.com/metacontroller/metacontroller/compare/v4.22.6...v4.22.7) (2026-12-13)
+
+
+### Bug Fixes
+
+* **ssa:** [#1393](https://github.com/metacontroller/metacontroller/issues/1393) - apply a child again after another client changes an applied field ([#1395](https://github.com/metacontroller/metacontroller/issues/1395)) ([61a6839](https://github.com/metacontroller/metacontroller/commit/61a6839762f089924181323354978190949c29f9)) — @grzesuav
+
 ## [4.22.6](https://github.com/metacontroller/metacontroller/compare/v4.22.5...v4.22.6) (2026-12-12)
 
 
