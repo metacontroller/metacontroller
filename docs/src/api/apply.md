@@ -418,12 +418,13 @@ update dry-run for each generation. A change to a label, an annotation, a
 finalizer, or an owner reference causes a new try only if Metacontroller
 applied this field. Some kinds have no generation, for example a ConfigMap.
 For these kinds, each change of the child causes a new try. A new UID of the
-child or a restart of Metacontroller also causes a new try. A change of the admission policy alone does not
-cause a new try. Only the rollout check of a rolling update can find this
-change. The rollout check examines only the child kinds that use the
-`RollingInPlace` or `RollingRecreate` method. It examines a child on the
-latest revision while the rollout waits to move another child. It sends its
-own dry-run. These results of the dry-run cause a new try in the same sync:
+child or a restart of Metacontroller also causes a new try. A change of the
+admission policy alone does not cause a new try. Only the rollout check of a
+rolling update can find this change. The rollout check examines only the child
+kinds that use the `RollingInPlace` or `RollingRecreate` method. It examines a
+child on the latest revision while the rollout waits to move another child. It
+sends its own dry-run. These results of the dry-run cause a new try in the
+same sync:
 
 - The dry-run succeeds and shows a change.
 - For `RollingRecreate`, the dry-run returns an Invalid error that causes a

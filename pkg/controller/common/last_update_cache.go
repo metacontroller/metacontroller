@@ -33,9 +33,9 @@ type lastUpdate struct {
 	uid                types.UID
 	// applied is true if Metacontroller applied the desired child of hash to
 	// the child with this UID. Another client can change the child after
-	// the apply. The entry keeps applied after a sync that does not apply,
-	// for example after the API server rejected the dry run, or for the
-	// OnDelete method, if the UID and the hash do not change. The recreate
+	// the apply. If the UID and the hash do not change, the entry keeps
+	// applied after a sync that does not apply. Examples are a dry run that
+	// the API server rejected, and the OnDelete method. The recreate
 	// rule of issue 1376 uses this field. See desiredUnchangedSinceLastApply.
 	applied bool
 	// liveMatch is true if the live child matched the desired child of hash
@@ -126,7 +126,7 @@ func lastUpdateCacheKey(client *dynamicclientset.ResourceClient, obj *unstructur
 }
 
 // cacheEntryMatches returns true if entry is for the observed child and the
-// desired child of desiredHash, and the observed child did not change after
+// desired child of desiredHash. The observed child also must not change after
 // Metacontroller stored the entry. A nil entry does not match. The function
 // does not examine applied, liveMatch, or method. fieldManager is the field
 // manager of Metacontroller for server-side apply. See ownedFieldsHash.
