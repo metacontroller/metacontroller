@@ -85,6 +85,11 @@ and the desired state of those objects returned by controller hooks.
 At level 6 and above, Metacontroller will log every hook invocation as well as
 the JSON request and response bodies.
 
+Level 5 and higher can write full Kubernetes objects to the log. The diffs and the
+hook request and response bodies contain full objects. This includes the data
+of Secrets. Use these levels only for debugging. Do not keep them as a
+permanent setting in production.
+
 ### Common Log Messages
 
 Since API discovery info is refreshed periodically, you may see log messages
