@@ -1047,7 +1047,7 @@ with command-line flags (by editing the Metacontroller StatefulSet
 in <code>manifests/metacontroller.yaml</code>):</p>
 <table><thead><tr><th>Flag</th><th>Description</th></tr></thead><tbody>
 <tr><td><code>--zap-log-level</code></td><td>Zap log level to configure the verbosity of logging. Can be one of ‘debug’, ‘info’, ‘error’, or any integer value &gt; 0 which corresponds to custom debug levels of increasing verbosity(e.g. <code>--zap-log-level=5</code>). Level 4 logs Metacontroller's interaction with the API server. Levels 5 and up additionally log details of Metacontroller's invocation of lambda hooks. See the <a href="guide/./troubleshooting.html">troubleshooting guide</a> for more.</td></tr>
-<tr><td><code>--zap-devel</code></td><td>Development Mode (e.g. <code>--zap-devel</code>) defaults(encoder=consoleEncoder,logLevel=Debug,stackTraceLevel=Warn).</td></tr>
+<tr><td><code>--zap-devel</code></td><td>Development Mode (e.g. <code>--zap-devel</code>) defaults(encoder=consoleEncoder,logLevel=Debug,stackTraceLevel=Warn). <strong>Warning:</strong> Development mode writes full Kubernetes objects to the log. This includes the data of Secrets. Use development mode only for local development. Do not use it in production.</td></tr>
 <tr><td><code>--zap-encoder</code></td><td>Zap log encoding - <code>json</code> or <code>console</code> (e.g. <code>--zap-encoder='json'</code>) defaults(encoder=consoleEncoder,logLevel=Debug,stackTraceLevel=Warn).</td></tr>
 <tr><td><code>--zap-stacktrace-level</code></td><td>Zap Level at and above which stacktraces are captured - one of <code>info</code> or <code>error</code> (e.g. <code>--zap-stacktrace-level='info'</code>).</td></tr>
 <tr><td><code>--discovery-interval</code></td><td>How often to refresh discovery cache to pick up newly-installed resources (e.g. <code>--discovery-interval=10s</code>).</td></tr>
@@ -1100,8 +1100,7 @@ in <code>manifests/metacontroller.yaml</code>):</p>
 spec:
   containers:
     - args:
-        - --zap-devel
-        - --zap-log-level=5
+        - --zap-log-level=4
         - --discovery-interval=5s
         - --target-label-selector=controller-group=cicd
 </code></pre>
@@ -1698,6 +1697,10 @@ that may trigger a sync.</p>
 and the desired state of those objects returned by controller hooks.</p>
 <p>At level 6 and above, Metacontroller will log every hook invocation as well as
 the JSON request and response bodies.</p>
+<p>Level 5 and higher can write full Kubernetes objects to the log. The diffs and the
+hook request and response bodies contain full objects. This includes the data
+of Secrets. Use these levels only for debugging. Do not keep them as a
+permanent setting in production.</p>
 <h3 id="common-log-messages"><a class="header" href="#common-log-messages">Common Log Messages</a></h3>
 <p>Since API discovery info is refreshed periodically, you may see log messages
 like this when you start a controller that depends on a recently-installed CRD:</p>

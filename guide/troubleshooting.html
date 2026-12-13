@@ -222,6 +222,10 @@ that may trigger a sync.</p>
 and the desired state of those objects returned by controller hooks.</p>
 <p>At level 6 and above, Metacontroller will log every hook invocation as well as
 the JSON request and response bodies.</p>
+<p>Level 5 and higher can write full Kubernetes objects to the log. The diffs and the
+hook request and response bodies contain full objects. This includes the data
+of Secrets. Use these levels only for debugging. Do not keep them as a
+permanent setting in production.</p>
 <h3 id="common-log-messages"><a class="header" href="#common-log-messages">Common Log Messages</a></h3>
 <p>Since API discovery info is refreshed periodically, you may see log messages
 like this when you start a controller that depends on a recently-installed CRD:</p>
