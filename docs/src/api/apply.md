@@ -413,8 +413,8 @@ until one of these events occurs:
 For a child kind with a generation, a change to only the status of the child
 usually does not cause a new try. A custom resource without a status
 subresource is an exception. For such a resource, a change to the status also
-increments `metadata.generation`. Thus Metacontroller sends at most one new
-update dry-run for each generation. A change to a label, an annotation, a
+increments `metadata.generation`. Thus each status change can cause a new
+update dry-run. A change to a label, an annotation, a
 finalizer, or an owner reference causes a new try only if Metacontroller
 applied this field. Some kinds have no generation, for example a ConfigMap.
 For these kinds, each change of the child causes a new try. A new UID of the
