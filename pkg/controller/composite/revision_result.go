@@ -35,6 +35,7 @@ func aggregateRevisionResults(parentRevisions []*parentRevision, children []*uns
 		Children:           children,
 		GracePeriodSeconds: latest.syncResult.GracePeriodSeconds,
 		DeleteParent:       latest.syncResult.DeleteParent,
+		UpdatedCondition:   latest.syncResult.UpdatedCondition,
 	}
 
 	// Aggregate `resyncAfterSeconds` from all revisions.
