@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: daemonjob
+spec:
+  description: >-
+    A DaemonJob runs a Pod on each node. When all Pods complete, the
+    controller deletes the DaemonSet.
+  steps:
+  - use:
+      template: ../_templates/install-controller.yaml
+  - name: create
+    try:
+    - apply:
+        file: my-daemonjob.yaml
+    - assert:
+        resource:
+          apiVersion: ctl.example.com/v1
+          kind: DaemonJob
+          metadata:
+            name: hello-world
+          status:
+            (conditions[0].status): "True"
+    - error:
+        resource:
+          apiVersion: apps/v1
+          kind: DaemonSet
+          metadata:
+            name: hello-world-dj

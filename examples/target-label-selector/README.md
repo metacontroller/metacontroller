@@ -44,4 +44,5 @@ Error from server (NotFound): secrets "shareable" not found
 
 ### e2e test
 
-Try out the end-to-end test in this folder `./test.sh`. Open it up to see more detail.
+The end-to-end test is `chainsaw-test.yaml` in this folder. Run it with
+`make e2e-chainsaw CHAINSAW_TESTS=target-label-selector` from the repository root.

@@ -1,0 +1,24 @@
+# All replicas run with the blue color and the parent status reports it.
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: nginx-blue
+status:
+  readyReplicas: 3
+---
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: nginx-green
+status:
+  replicas: 0
+---
+apiVersion: ctl.enisoc.com/v1
+kind: BlueGreenDeployment
+metadata:
+  name: nginx
+(status.observedGeneration == metadata.generation): true
+status:
+  activeColor: blue
+  active:
+    availableReplicas: 3

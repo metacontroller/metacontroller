@@ -19,7 +19,7 @@ A feature is frequently more than Go code. Do each row that applies.
 | Webhook call, auth, TLS (`pkg/hooks/`) | `docs/src/api/hook.md`; `*_with_auth` integration suites |
 | RBAC needs of the binary | `manifests/production/metacontroller-rbac.yaml` and the chart `templates/` |
 | Helm chart | a values file in `deploy/helm/metacontroller/ci/` for the new toggle; `docs/src/guide/helm-install.md` |
-| A user-visible workflow | an example in `examples/<name>/` with `README.md`, `manifest/`, `test.sh`; a line in `docs/src/examples.md` |
+| A user-visible workflow | an example in `examples/<name>/` with `README.md`, `manifest/`, `chainsaw-test.yaml`; a line in `docs/src/examples.md` |
 | Metrics or events | `pkg/metrics/`, `pkg/events/events.go` (`Reason*` constants) |
 
 ## WORK ORDER

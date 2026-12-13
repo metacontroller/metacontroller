@@ -1,0 +1,102 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: indexedjob
+spec:
+  description: >-
+    An IndexedJob runs one Pod for each index. With ttlSecondsAfterFinished,
+    the sync hook deletes the IndexedJob after the TTL.
+  steps:
+  - use:
+      template: ../_templates/install-controller.yaml
+  - name: run-to-completion
+    try:
+    - apply:
+        file: my-indexedjob.yaml
+    - assert:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: IndexedJob
+          metadata:
+            name: print-index
+          status:
+            succeeded: 10
+    # Each Pod prints its index.
+    - script:
+        content: test "$(kubectl logs print-index-9 -n "$NAMESPACE")" = 9
+  - name: delete-after-ttl
+    try:
+    - apply:
+        file: my-indexedjob-ttl.yaml
+    - script:
+        content: kubectl get indexedjob print-index-ttl -n "$NAMESPACE" -o 'jsonpath={.metadata.uid}'
+        outputs:
+        - name: uid
+          value: ($stdout)
+    # The hook records the finish time in status.finishedAt.
+    - assert:
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: IndexedJob
+          metadata:
+            name: print-index-ttl
+          status:
+            succeeded: 2
+            (finishedAt != null): true
+    - script:
+        content: kubectl get indexedjob print-index-ttl -n "$NAMESPACE" -o 'jsonpath={.status.finishedAt}'
+        outputs:
+        - name: finishedAt
+          value: ($stdout)
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            labels:
+              app: print-index-ttl
+    # The sync hook deletes the IndexedJob after the TTL.
+    - error:
+        timeout: 1m
+        resource:
+          apiVersion: ctl.enisoc.com/v1
+          kind: IndexedJob
+          metadata:
+            name: print-index-ttl
+    - assert:
+        timeout: 30s
+        resource:
+          apiVersion: v1
+          kind: Event
+          reason: ParentDeleted
+          involvedObject:
+            uid: ($uid)
+    # Metacontroller records the event when the API server accepts the delete.
+    # Compare the event time with the finish time from the hook. On kind, the
+    # hook Pod and Metacontroller use the clock of the same host. The event
+    # time has a precision of 1 second. The TTL is 15s.
+    - script:
+        env:
+        # Do not use the name UID. Some shells set UID to the user ID.
+        - name: PARENT_UID
+          value: ($uid)
+        - name: FINISHED_AT
+          value: ($finishedAt)
+        content: |
+          set -e
+          deleted_at="$(kubectl get events -n "$NAMESPACE" \
+            --field-selector "reason=ParentDeleted,involvedObject.uid=${PARENT_UID}" \
+            -o 'jsonpath={.items[0].lastTimestamp}')"
+          elapsed="$(awk -v deleted="$(date -d "${deleted_at}" +%s)" -v start="${FINISHED_AT}" 'BEGIN { printf "%.1f", deleted - start }')"
+          echo "The object was deleted ${elapsed}s after it finished."
+          awk -v elapsed="${elapsed}" 'BEGIN { exit !(elapsed >= 14) }'
+    # The garbage collector deletes the Pods of the IndexedJob.
+    - error:
+        timeout: 30s
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            labels:
+              app: print-index-ttl

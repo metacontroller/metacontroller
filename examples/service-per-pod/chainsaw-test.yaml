@@ -1,0 +1,121 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: service-per-pod
+spec:
+  description: >-
+    A DecoratorController adds a Service for each Pod of a StatefulSet that
+    has an annotation. A finalizer removes the Services when the annotation
+    is removed or when the StatefulSet is deleted.
+  # service-per-pod and service-per-pod-v2 install controllers with the same
+  # names. They must not run at the same time.
+  concurrent: false
+  steps:
+  - use:
+      template: ../_templates/install-controller.yaml
+      with:
+        bindings:
+        - name: kustomization
+          value: manifest
+  - name: create
+    try:
+    - apply:
+        file: my-statefulset.yaml
+  - name: ready
+    cleanup:
+    # Chainsaw runs the cleanup of the steps in the reverse order. Because of this,
+    # the cleanup of this step runs before Chainsaw deletes the StatefulSet of
+    # the create step. This also occurs when a step fails. The finalizers (also
+    # the test finalizer) can stop the deletion, so remove them. When the steps
+    # pass, the StatefulSet has only the test finalizer. This cleanup removes it.
+    # Do not remove this cleanup: without it, each passing run stops in the
+    # cleanup until the timeout.
+    - script:
+        content: |
+          if kubectl get statefulset nginx -n "$NAMESPACE" >/dev/null 2>&1; then
+            kubectl patch statefulset nginx -n "$NAMESPACE" --type=merge \
+              -p '{"metadata":{"finalizers":[]}}'
+          fi
+    try:
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: nginx-2
+          spec:
+            selector:
+              pod-name: nginx-2
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: nginx-2
+            labels:
+              pod-name: nginx-2
+  - name: opt-out
+    description: Remove the annotation. The StatefulSet stays.
+    try:
+    - script:
+        content: kubectl annotate statefulset nginx -n "$NAMESPACE" service-per-pod-label-
+    - error:
+        resource:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: nginx-2
+    # The decorator removes its finalizer after it deletes the Services.
+    - assert:
+        resource:
+          apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: nginx
+            (length(finalizers[?contains(@, 'decoratorcontroller-service-per-pod')] || `[]`)): 0
+  - name: opt-in
+    try:
+    - patch:
+        resource:
+          apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: nginx
+            annotations:
+              service-per-pod-label: pod-name
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: nginx-2
+          spec:
+            selector:
+              pod-name: nginx-2
+  - name: delete
+    description: >-
+      Add a test finalizer so that the StatefulSet stays after the decorator
+      removes its own finalizer. Then delete the StatefulSet.
+    try:
+    # A merge patch replaces the full finalizers list. Use a JSON patch to append.
+    - script:
+        content: >-
+          kubectl patch statefulset nginx -n "$NAMESPACE" --type=json
+          -p '[{"op":"add","path":"/metadata/finalizers/-","value":"metacontroller.io/service-per-pod-test"}]'
+    - script:
+        content: kubectl delete statefulset nginx -n "$NAMESPACE" --wait=false
+    - error:
+        resource:
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: nginx-2
+    # The decorator removes its finalizer after it deletes the Services.
+    - assert:
+        resource:
+          apiVersion: apps/v1
+          kind: StatefulSet
+          metadata:
+            name: nginx
+            (length(finalizers[?contains(@, 'decoratorcontroller-service-per-pod')] || `[]`)): 0

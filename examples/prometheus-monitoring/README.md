@@ -26,7 +26,8 @@ a [Prometheus](https://prometheus.io/) instance for monitoring metacontroller.
 - port forward prometheus UI port to localhost 
   - `kubectl port-forward statefulset/prometheus-prometheus 9090`
 - run test suite 
-  - `cd examples && ./test.sh --ignore=prometheus-monitoring`
+  - `make e2e-chainsaw CHAINSAW_ARGS="--exclude-test-regex chainsaw/prometheus-monitoring"` from the
+    repository root. Exclude this test: its cleanup deletes Prometheus.
 - go to `http://localhost:9090/`, you should see prometheus UI
 - to see all available metrics, use expression `{namespace="metacontroller"}` in query browser
 

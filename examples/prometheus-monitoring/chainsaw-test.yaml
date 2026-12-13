@@ -1,0 +1,72 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: prometheus-monitoring
+spec:
+  description: >-
+    Install Prometheus and enable the metrics of Metacontroller. Prometheus
+    must scrape Metacontroller.
+  # The test changes the Metacontroller StatefulSet.
+  concurrent: false
+  steps:
+  - name: install-prometheus
+    try:
+    - script:
+        timeout: 5m
+        content: |
+          set -e
+          kubectl apply -k 'github.com/prometheus-operator/prometheus-operator?ref=v0.49.0'
+          kubectl rollout status --watch --timeout=180s deployment/prometheus-operator -n default
+          until kubectl get prometheus -n default >/dev/null 2>&1; do sleep 1; done
+          kubectl apply -f ./manifest/prometheus.yaml
+          # The operator creates the StatefulSet. Wait for it before the rollout.
+          until kubectl get statefulset prometheus-prometheus -n default >/dev/null 2>&1; do sleep 1; done
+          kubectl rollout status --watch --timeout=180s statefulset/prometheus-prometheus -n default
+    cleanup:
+    - script:
+        timeout: 3m
+        content: |
+          kubectl delete -f ./manifest/prometheus.yaml --ignore-not-found
+          kubectl delete -k 'github.com/prometheus-operator/prometheus-operator?ref=v0.49.0' --ignore-not-found
+  - name: enable-monitoring
+    try:
+    - script:
+        timeout: 5m
+        content: |
+          set -e
+          kubectl apply -k ./manifest
+          kubectl rollout status --watch --timeout=180s statefulset/metacontroller -n metacontroller
+    cleanup:
+    - script:
+        timeout: 5m
+        content: |
+          kubectl rollout undo statefulset metacontroller -n metacontroller
+          kubectl rollout status --watch --timeout=180s statefulset/metacontroller -n metacontroller
+  - name: prometheus-scrapes-metacontroller
+    try:
+    - script:
+        timeout: 4m
+        content: |
+          # Write the output to a file, so that Chainsaw does not wait for the
+          # process. Show the file if the port-forward stops.
+          log=$(mktemp)
+          kubectl port-forward -n default statefulset/prometheus-prometheus 9090 >"$log" 2>&1 &
+          port_forward=$!
+          trap 'kill $port_forward 2>/dev/null; rm -f "$log"' EXIT
+          end=$(($(date +%s) + 180))
+          status=''
+          until [ "$status" = up ]; do
+            if ! kill -0 "$port_forward" 2>/dev/null; then
+              echo "The port-forward to Prometheus stopped:"
+              cat "$log"
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "$end" ]; then
+              echo "Prometheus did not scrape Metacontroller in 180s. Last status: '$status'"
+              cat "$log"
+              exit 1
+            fi
+            sleep 10
+            status=$(curl --silent http://localhost:9090/api/v1/targets | jq --raw-output '.data.activeTargets[] | select(.labels.service | startswith("metacontroller")) | .health // empty')
+          done

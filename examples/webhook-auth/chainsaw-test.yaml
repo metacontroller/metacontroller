@@ -1,0 +1,120 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: webhook-auth
+spec:
+  description: >-
+    Test the webhook TLS verification and authentication: caBundle,
+    authorization (bearer token), and clientTLS (mutual TLS) in
+    spec.endpointConfigs[] of a CompositeController. The webhook server
+    requires all three. Do not run this test on a production cluster.
+  steps:
+  - name: create-certificates
+    description: Create a CA, a server certificate, and a client certificate.
+    try:
+    - script:
+        content: |
+          set -eu
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+            -keyout "$tmp/ca.key" -out "$tmp/ca.crt" -days 3650 -nodes \
+            -subj "/CN=webhook-auth-test-ca"
+          openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+            -keyout "$tmp/server.key" -out "$tmp/server.csr" -nodes \
+            -subj "/CN=webhook-auth-controller.metacontroller"
+          san="DNS:webhook-auth-controller.metacontroller,DNS:webhook-auth-controller.metacontroller.svc,DNS:webhook-auth-controller.metacontroller.svc.cluster.local"
+          echo "subjectAltName = $san" > "$tmp/server-ext.cnf"
+          openssl x509 -req -in "$tmp/server.csr" -CA "$tmp/ca.crt" -CAkey "$tmp/ca.key" \
+            -CAcreateserial -out "$tmp/server.crt" -days 3650 -extfile "$tmp/server-ext.cnf"
+          openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+            -keyout "$tmp/client.key" -out "$tmp/client.csr" -nodes \
+            -subj "/CN=metacontroller"
+          openssl x509 -req -in "$tmp/client.csr" -CA "$tmp/ca.crt" -CAkey "$tmp/ca.key" \
+            -CAcreateserial -out "$tmp/client.crt" -days 3650
+          # Use apply, so that objects from an interrupted run do not stop the test.
+          kubectl create secret generic webhook-auth-server -n metacontroller \
+            --from-file=tls.crt="$tmp/server.crt" --from-file=tls.key="$tmp/server.key" \
+            --from-file=ca.crt="$tmp/ca.crt" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret generic webhook-auth-client -n metacontroller \
+            --from-file=tls.crt="$tmp/client.crt" --from-file=tls.key="$tmp/client.key" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create configmap webhook-auth-ca -n metacontroller \
+            --from-file=ca.crt="$tmp/ca.crt" --dry-run=client -o yaml | kubectl apply -f -
+    cleanup:
+    - script:
+        content: |
+          kubectl delete secret webhook-auth-server webhook-auth-client -n metacontroller --ignore-not-found
+          kubectl delete configmap webhook-auth-ca -n metacontroller --ignore-not-found
+  - use:
+      template: ../_templates/install-controller.yaml
+      with:
+        bindings:
+        - name: kustomization
+          value: manifest
+  - name: valid-auth
+    try:
+    - apply:
+        file: manifest/example-with-good-auth.yaml
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: shareable
+            namespace: secure-alpha
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: shareable
+            namespace: secure-beta
+    # secure-gamma does not have the matching label.
+    - error:
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: shareable
+            namespace: secure-gamma
+    - assert:
+        resource:
+          apiVersion: examples.metacontroller.io/v1alpha1
+          kind: SecureSecretPropagation
+          metadata:
+            name: secure-secret-propagation
+          status:
+            working: fine
+  - name: wrong-bearer-token
+    description: >-
+      The parent with the label auth=invalid uses the controller with the wrong
+      bearer token. The webhook server returns 401. Metacontroller records a
+      SyncError event in the default namespace (the CRD is cluster-scoped), and
+      it does not create the child Secret.
+    try:
+    - apply:
+        file: manifest/example-with-wrong-auth.yaml
+    - script:
+        content: kubectl get securesecretpropagation secure-secret-propagation-invalid -o 'jsonpath={.metadata.uid}'
+        outputs:
+        - name: uid
+          value: ($stdout)
+    # Match the UID, so that an event from an earlier run does not count.
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: Event
+          metadata:
+            namespace: default
+          reason: SyncError
+          involvedObject:
+            uid: ($uid)
+    - error:
+        resource:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: shareable-invalid
+            namespace: secure-alpha

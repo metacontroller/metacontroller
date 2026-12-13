@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: configmappropagation
+spec:
+  description: >-
+    A ConfigMapPropagation copies a ConfigMap to the target namespaces only.
+  steps:
+  - use:
+      template: ../_templates/install-controller.yaml
+  - name: create
+    try:
+    - apply:
+        file: example-configmap.yaml
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: settings
+            namespace: one
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: settings
+            namespace: two
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: settings
+            namespace: three
+    - assert:
+        resource:
+          apiVersion: examples.metacontroller.io/v1alpha1
+          kind: ConfigMapPropagation
+          metadata:
+            name: settings-propagation
+          status:
+            actual_copies: 3
+    # Give the controller time to make a wrong copy, then make sure that it did not.
+    - sleep:
+        duration: 5s
+    - error:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: settings
+            namespace: four

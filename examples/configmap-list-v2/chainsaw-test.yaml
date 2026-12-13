@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: configmap-list-v2
+spec:
+  description: >-
+    A ConfigMapList in one namespace lists the ConfigMaps of another
+    namespace (hook API v2).
+  steps:
+  - use:
+      template: ../_templates/install-controller.yaml
+  - name: create
+    try:
+    - apply:
+        file: example.yaml
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: my-config-list-list
+            namespace: target-ns
+          data:
+            configmaps: |-
+              source-ns/cm-1
+              source-ns/cm-2
+    - assert:
+        resource:
+          apiVersion: examples.metacontroller.io/v1alpha1
+          kind: ConfigMapList
+          metadata:
+            name: my-config-list
+            namespace: target-ns
+          status:
+            count: 2

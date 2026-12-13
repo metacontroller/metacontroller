@@ -125,25 +125,33 @@ Before running them, you should have `kubectl` in your PATH, and it should be
 configured to talk to a suitable, empty test cluster that has had the
 Metacontroller manifests applied.
 
-Then you can run the end-to-end tests against your cluster with the following:
+To run all end-to-end tests on a new local [kind](https://kind.sigs.k8s.io/)
+cluster, run:
 
 ```sh
-cd examples
-./test.sh
+make e2e-kind
 ```
 
-This will run all the end-to-end tests in series, and print the location of a
-log file containing the output of the latest test that was run.
+This target creates the cluster `metacontroller`, builds the Metacontroller
+image, installs it from `manifests/dev`, and runs the tests. Use
+`VARIANT=dev-ssa` for the server-side apply manifests. Run `make kind-down` to
+delete the cluster.
 
-You can also run each test individually, which will show the output as it runs.
-For example:
+The end-to-end tests use [Chainsaw](https://kyverno.github.io/chainsaw/).
+Each example has a `chainsaw-test.yaml` file. Run `mise install` to install
+Chainsaw. Then run all end-to-end tests against your cluster:
 
 ```sh
-cd examples/bluegreen
-./test.sh
+make e2e-chainsaw
 ```
 
-Note that currently our continuous integration only runs unit and integration
-tests on PRs, since those don't require a full cluster.
-If you have access to a suitable test cluster, you can help speed up review of
-your PR by running these end-to-end tests yourself to see if they catch anything.
+To run only some tests, give their directories:
+
+```sh
+make e2e-chainsaw CHAINSAW_TESTS="bluegreen catset"
+```
+
+Chainsaw shows the output of each step. When a test fails, it also shows the
+Metacontroller logs and the events.
+
+CI runs the end-to-end tests on kind clusters for each pull request.

@@ -1,0 +1,33 @@
+# Chainsaw configuration for the example e2e tests.
+# Run the tests with `make e2e-chainsaw` from the repository root.
+apiVersion: chainsaw.kyverno.io/v1alpha2
+kind: Configuration
+metadata:
+  name: metacontroller-examples
+spec:
+  timeouts:
+    apply: 30s
+    assert: 3m
+    cleanup: 3m
+    delete: 2m
+    error: 1m
+    exec: 1m
+  execution:
+    # Tests with `concurrent: false` run first, one at a time. Then the other
+    # tests run in parallel.
+    parallel: 4
+  error:
+    # When a test fails, show the logs of Metacontroller and of all example
+    # controllers, and the events in the test namespace.
+    catch:
+    - script:
+        content: |
+          for pod in $(kubectl get pods -n metacontroller -o name); do
+            kubectl logs -n metacontroller "$pod" --all-containers --prefix --since=10m
+            # The logs of a container before its last restart. Most Pods do not have them.
+            kubectl logs -n metacontroller "$pod" --all-containers --prefix --previous 2>/dev/null || true
+          done
+    - events: {}
+  report:
+    format: JUNIT-TEST
+    name: chainsaw-report

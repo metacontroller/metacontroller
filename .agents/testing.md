@@ -7,7 +7,7 @@ different command.
 |-------|----------|---------|-------|
 | Unit | `pkg/**/*_test.go`, next to the code | `make unit-test` | nothing external |
 | Integration | `test/integration/` (separate Go module) | `make integration-test` | envtest binaries (kube-apiserver, etcd) in `test/integration/hack/bin/` |
-| End-to-end | `examples/*/test.sh` | `cd examples && ./test.sh` | a live cluster with metacontroller installed |
+| End-to-end | `examples/*/chainsaw-test.yaml` | `make e2e-chainsaw` | a live cluster with metacontroller installed; Chainsaw from `.mise.toml` |
 
 ## MAKE TARGETS
 ```bash
@@ -138,13 +138,12 @@ Rules:
   run `make generate_crds` before the tests.
 
 ## END-TO-END TESTS
-- `examples/test.sh` runs each example `test.sh` in series.
-  Options: `-i/--ignore <dir>`, `--crd_version <v>`.
+- Each example has a Chainsaw test, `chainsaw-test.yaml`. Read
+  [examples.md](examples.md).
 - CI runs them on kind for each entry in `.github/config/kind-matrix-config.json`,
   with `manifests/dev` and `manifests/dev-ssa`.
-- Local run: `make image`, load the image into kind, `kubectl apply -k manifests/dev`,
-  then `cd examples && ./test.sh`.
-- `examples/webhook-auth/test.sh` must not run on a production cluster.
+- Local run on kind: `make e2e-kind`. Read [examples.md](examples.md).
+- The `webhook-auth` test must not run on a production cluster.
 
 ## WHICH TESTS FOR WHICH CHANGE
 | Change | Minimum tests |
@@ -153,7 +152,7 @@ Rules:
 | Sync behavior, hooks, finalizers, selectors | unit test + integration test for composite and decorator |
 | CRD type or schema | regenerate, then unit + integration |
 | Helm chart | a values file in `deploy/helm/metacontroller/ci/`; CI runs `ct lint-and-install` |
-| User-visible workflow | an example in `examples/` with a `test.sh` |
+| User-visible workflow | an example in `examples/` with a `chainsaw-test.yaml` |
 
 ## TRAPS
 - The test client is a user in the `system:masters` group. This user passes

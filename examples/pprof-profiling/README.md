@@ -46,4 +46,4 @@ Once disabled, the endpoint `/debug/pprof` will be unavailable.
     - `web`
       - Opens a visual flowchart of function calls and associated memory usage
 - Additionally, you can profile directly without the intermediate step of downloading a file
-  - `go tool pprof -top 20 http://localhost:6060/debug/pprof/heap`
+  - `go tool pprof -top -nodecount=20 http://localhost:6060/debug/pprof/heap`

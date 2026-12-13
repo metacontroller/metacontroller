@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: target-label-selector
+spec:
+  description: >-
+    Run Metacontroller with --target-label-selector. Metacontroller must
+    manage the secretpropagation controller, which has the matching label.
+  # The test changes the Metacontroller StatefulSet. It also installs the
+  # secretpropagation controller.
+  concurrent: false
+  steps:
+  - name: set-target-label-selector
+    try:
+    - script:
+        timeout: 5m
+        content: |
+          set -e
+          kubectl apply -k ./instance
+          kubectl rollout status --watch --timeout=180s statefulset/metacontroller -n metacontroller
+          kubectl wait --timeout=180s --for=condition=ready pod metacontroller-0 -n metacontroller
+    cleanup:
+    - script:
+        timeout: 5m
+        content: |
+          kubectl rollout undo statefulset metacontroller -n metacontroller
+          kubectl rollout status --watch --timeout=180s statefulset/metacontroller -n metacontroller
+  - use:
+      template: ../_templates/install-controller.yaml
+      with:
+        bindings:
+        - name: kustomization
+          value: manifest
+  - name: create
+    try:
+    - apply:
+        file: ../secretpropagation/example-secret.yaml
+    - assert:
+        file: ../_templates/assert-secret-propagation.yaml
