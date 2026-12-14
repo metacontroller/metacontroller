@@ -44,6 +44,5 @@ the required Secrets and ConfigMap, installs the controller, and verifies that
 the secret is propagated to the expected namespaces.
 
 ```bash
-cd examples/webhook-auth
-./test.sh
+make e2e-chainsaw CHAINSAW_TESTS=webhook-auth
 ```

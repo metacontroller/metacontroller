@@ -1,0 +1,171 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: update-strategy
+spec:
+  description: >-
+    Test the child update methods OnDelete and Recreate. Each method has its
+    own CRD and CompositeController. OnDeleteDemo odd-instance makes the
+    ConfigMap odd-instance-data. RecreateDemo rcd-instance makes the
+    ConfigMap rcd-instance-data.
+    A field from a different field manager (out-of-band) must not start a
+    recreation.
+  steps:
+  - use:
+      template: ../_templates/install-controller.yaml
+  - use:
+      template: ../_templates/install-controller.yaml
+      with:
+        bindings:
+        - name: kustomization
+          value: manifest
+  - name: create
+    try:
+    - apply:
+        file: my-ondeletedemo.yaml
+    - apply:
+        file: my-recreatedemo.yaml
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: odd-instance-data
+          data:
+            value: v1
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: rcd-instance-data
+          data:
+            value: v1
+  - name: out-of-band-field
+    description: >-
+      Add the field data.side-effect with a different field manager. The
+      Recreate method uses a server-side apply dry-run that sees only the
+      fields of the controller. Because of this, the field must not start a
+      recreation.
+    try:
+    - patch:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: odd-instance-data
+          data:
+            side-effect: injected
+    - patch:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: rcd-instance-data
+          data:
+            side-effect: injected
+    - script:
+        content: kubectl get configmap rcd-instance-data -n "$NAMESPACE" -o 'jsonpath={.metadata.uid}'
+        outputs:
+        - name: rcdUid
+          value: ($stdout)
+    # Wait for at least 3 sync cycles.
+    - sleep:
+        duration: 30s
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: rcd-instance-data
+            (uid == $rcdUid): true
+          data:
+            side-effect: injected
+  - name: change-parents
+    description: >-
+      Recreate deletes the child and creates it again from the desired state,
+      so the out-of-band field is gone. OnDelete does not change the child.
+    try:
+    - patch:
+        resource:
+          apiVersion: ctl.example.com/v1
+          kind: OnDeleteDemo
+          metadata:
+            name: odd-instance
+          spec:
+            configData: v2
+    - patch:
+        resource:
+          apiVersion: ctl.example.com/v1
+          kind: RecreateDemo
+          metadata:
+            name: rcd-instance
+          spec:
+            configData: v2
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: rcd-instance-data
+          data:
+            value: v2
+          (!(data."side-effect")): true
+  - name: no-recreation-loop
+    description: >-
+      Add the out-of-band field again. The settled child must not be recreated
+      again.
+    try:
+    - script:
+        content: kubectl get configmap rcd-instance-data -n "$NAMESPACE" -o 'jsonpath={.metadata.uid}'
+        outputs:
+        - name: rcdUid2
+          value: ($stdout)
+    - patch:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: rcd-instance-data
+          data:
+            side-effect: injected
+    # Wait for at least 3 sync cycles.
+    - sleep:
+        duration: 30s
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: rcd-instance-data
+            (uid == $rcdUid2): true
+          data:
+            value: v2
+            side-effect: injected
+    # More than 30s after the parent change, OnDelete still keeps the old child.
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: odd-instance-data
+          data:
+            value: v1
+            side-effect: injected
+  - name: delete-ondelete-child
+    description: After a manual delete, OnDelete creates the child from the new desired state.
+    try:
+    # The controller creates the child again with the same name. kubectl waits
+    # for the deletion of this object only (by UID).
+    - script:
+        content: kubectl delete configmap odd-instance-data -n "$NAMESPACE" --wait=true
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: odd-instance-data
+          data:
+            value: v2
+          (!(data."side-effect")): true

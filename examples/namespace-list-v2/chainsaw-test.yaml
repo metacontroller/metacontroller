@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: namespace-list-v2
+spec:
+  description: >-
+    A NamespaceList lists the namespaces that have a label (hook API v2).
+  steps:
+  - use:
+      template: ../_templates/install-controller.yaml
+  - name: create
+    try:
+    - apply:
+        file: example.yaml
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: filtered-namespaces-list
+            namespace: test-ns
+          data:
+            namespaces: test-ns
+    - assert:
+        resource:
+          apiVersion: examples.metacontroller.io/v1alpha1
+          kind: NamespaceList
+          metadata:
+            name: filtered-namespaces
+            namespace: test-ns
+          status:
+            (count >= `1`): true

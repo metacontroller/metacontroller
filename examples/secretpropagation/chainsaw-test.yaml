@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: secretpropagation
+spec:
+  description: >-
+    A SecretPropagation copies a Secret to the namespaces that match a label
+    selector.
+  steps:
+  - use:
+      template: ../_templates/install-controller.yaml
+  - name: create
+    try:
+    - apply:
+        file: example-secret.yaml
+    - assert:
+        file: ../_templates/assert-secret-propagation.yaml

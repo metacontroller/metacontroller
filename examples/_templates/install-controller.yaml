@@ -1,0 +1,34 @@
+# Install the controller of an example with kustomize. Remove it at the end
+# of the test. The Chainsaw apply operation does not read kustomize
+# directories, so a script runs kubectl.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: StepTemplate
+metadata:
+  name: install-controller
+spec:
+  bindings:
+  # The kustomize directory, relative to the test directory.
+  - name: kustomization
+    value: v1
+  try:
+  - script:
+      timeout: 2m
+      env:
+      - name: KUSTOMIZATION
+        value: ($kustomization)
+      content: |
+        set -e
+        # Keep the apply out of a pipe, so that set -e stops the script when it fails.
+        out="$(kubectl apply -k "$KUSTOMIZATION" -o name)"
+        crds="$(printf '%s\n' "$out" | grep '^customresourcedefinition' || true)"
+        # Wait until the API server serves the new CRDs.
+        if [ -n "$crds" ]; then
+          kubectl wait --for=condition=Established --timeout=60s $crds
+        fi
+  cleanup:
+  - script:
+      timeout: 3m
+      env:
+      - name: KUSTOMIZATION
+        value: ($kustomization)
+      content: kubectl delete -k "$KUSTOMIZATION" --ignore-not-found

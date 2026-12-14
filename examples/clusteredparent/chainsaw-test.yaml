@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: clusteredparent
+spec:
+  description: >-
+    A ClusterRole is the parent of a RoleBinding in the default namespace.
+    The controller must recreate a deleted child, and the garbage collector
+    must delete the child when the parent is deleted.
+  steps:
+  - use:
+      template: ../_templates/install-controller.yaml
+      with:
+        bindings:
+        - name: kustomization
+          value: manifest
+  - name: create
+    try:
+    - apply:
+        file: my-clusterrole.yaml
+    - assert:
+        resource:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: my-clusterrole
+            namespace: default
+  - name: recreate-deleted-child
+    try:
+    # The controller creates the child again with the same name. kubectl waits
+    # for the deletion of this object only (by UID). The Chainsaw delete
+    # operation waits until no object has the name.
+    - script:
+        content: kubectl delete rolebinding my-clusterrole -n default --wait=true
+    - assert:
+        resource:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: my-clusterrole
+            namespace: default
+  - name: delete-parent
+    try:
+    - delete:
+        file: my-clusterrole.yaml
+    # The child in another namespace must go with the cluster-scoped parent.
+    - error:
+        resource:
+          apiVersion: rbac.authorization.k8s.io/v1
+          kind: RoleBinding
+          metadata:
+            name: my-clusterrole
+            namespace: default

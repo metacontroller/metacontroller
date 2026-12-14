@@ -20,7 +20,7 @@ update-strategy/
 │   └── crdv1.yaml                        # OnDeleteDemo and RecreateDemo CRDs
 ├── my-ondeletedemo.yaml                  # Sample OnDeleteDemo CR instance
 ├── my-recreatedemo.yaml                  # Sample RecreateDemo CR instance
-├── test.sh                               # Integration test
+├── chainsaw-test.yaml                    # End-to-end test (Chainsaw)
 └── README.md
 ```
 
@@ -41,9 +41,8 @@ Prerequisites: a running Kubernetes cluster with Metacontroller already deployed
 and `kubectl` configured to access it.
 
 ```bash
-# from this directory
-chmod +x test.sh
-./test.sh
+# from the repository root
+make e2e-chainsaw CHAINSAW_TESTS=update-strategy
 ```
 
 The test:
@@ -54,8 +53,8 @@ The test:
 4. Patches both parents to `configData: v2`.
 5. **Recreate assertion** — waits for `rcd-instance-data` to be automatically
    updated to `value=v2` by Metacontroller.
-6. **OnDelete assertion** — waits 10 seconds and asserts that `odd-instance-data`
-   still has `value=v1` (i.e. the update was withheld).
+6. **OnDelete assertion** — more than 30 seconds after the parent change, asserts
+   that `odd-instance-data` still has `value=v1`. Metacontroller does not update the child.
 7. Manually deletes `odd-instance-data` and verifies it is recreated with `value=v2`.
 
 ## How it works

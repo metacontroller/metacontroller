@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: pprof-profiling
+spec:
+  description: >-
+    The pprof endpoint is off by default. With the pprof flag, a client can
+    read a heap profile from Metacontroller.
+  # The test changes the Metacontroller StatefulSet.
+  concurrent: false
+  steps:
+  - name: pprof-is-off
+    try:
+    - script:
+        content: kubectl apply -f manifest/service.yaml
+    - sleep:
+        duration: 5s
+    - script:
+        timeout: 3m
+        content: >-
+          kubectl run pprof-should-fail -i --image=golang:alpine --restart=Never --rm
+          -n metacontroller -- go tool pprof -top -nodecount=20 http://metacontroller:6060/debug/pprof/heap
+        check:
+          ($error != null): true
+    cleanup:
+    - script:
+        content: kubectl delete -f manifest/service.yaml --ignore-not-found
+  - name: pprof-is-on
+    try:
+    - script:
+        timeout: 5m
+        content: |
+          set -e
+          kubectl apply -k ./manifest
+          kubectl rollout status --watch --timeout=180s statefulset/metacontroller -n metacontroller
+    - sleep:
+        duration: 5s
+    - script:
+        timeout: 3m
+        content: >-
+          kubectl run pprof-should-pass -i --image=golang:alpine --restart=Never --rm
+          -n metacontroller -- go tool pprof -top -nodecount=20 http://metacontroller:6060/debug/pprof/heap
+    cleanup:
+    - script:
+        timeout: 5m
+        content: |
+          kubectl rollout undo statefulset metacontroller -n metacontroller
+          kubectl rollout status --watch --timeout=180s statefulset/metacontroller -n metacontroller

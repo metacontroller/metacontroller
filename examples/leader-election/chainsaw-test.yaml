@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: leader-election
+spec:
+  description: >-
+    Run Metacontroller with 2 replicas and leader election. One replica must
+    get the leader lease.
+  # The test changes the Metacontroller StatefulSet.
+  concurrent: false
+  steps:
+  - name: enable-leader-election
+    try:
+    - script:
+        content: kubectl get statefulset metacontroller -n metacontroller -o 'jsonpath={.spec.replicas}'
+        outputs:
+        - name: replicas
+          value: ($stdout)
+    - script:
+        timeout: 5m
+        content: |
+          set -e
+          kubectl apply -k ./manifest
+          kubectl rollout status --watch --timeout=180s statefulset/metacontroller -n metacontroller
+          kubectl wait --timeout=180s --for=condition=ready pod metacontroller-0 metacontroller-1 -n metacontroller
+    cleanup:
+    # Restore the replica count and the Pod template from before the test.
+    # Try each command, even if an earlier command fails.
+    - script:
+        timeout: 5m
+        env:
+        - name: REPLICAS
+          value: ($replicas)
+        content: |
+          rc=0
+          kubectl scale statefulset metacontroller -n metacontroller --replicas="$REPLICAS" || rc=1
+          kubectl rollout undo statefulset metacontroller -n metacontroller || rc=1
+          kubectl rollout status --watch --timeout=180s statefulset/metacontroller -n metacontroller || rc=1
+          exit $rc
+  - name: one-replica-gets-the-lease
+    try:
+    - script:
+        timeout: 4m
+        content: |
+          success_msg='Successfully acquired lease'
+          end=$(($(date +%s) + 180))
+          until kubectl logs metacontroller-0 -n metacontroller | grep -q "$success_msg" ||
+                kubectl logs metacontroller-1 -n metacontroller | grep -q "$success_msg"; do
+            if [ "$(date +%s)" -ge "$end" ]; then
+              echo "No replica got the leader lease in 180s."
+              exit 1
+            fi
+            sleep 5
+          done
+          for pod in metacontroller-0 metacontroller-1; do
+            echo "$pod: $(kubectl logs $pod -n metacontroller | grep -c "$success_msg") lease acquired"
+          done

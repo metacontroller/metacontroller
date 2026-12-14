@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: globalconfigmap
+spec:
+  description: >-
+    A GlobalConfigMap copies a ConfigMap to the other namespaces.
+  steps:
+  - use:
+      template: ../_templates/install-controller.yaml
+  - name: create
+    try:
+    - apply:
+        file: example-globalconfigmap.yaml
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: globalsettings
+            namespace: first
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: globalsettings
+            namespace: second
+    - assert:
+        resource:
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: globalsettings
+            namespace: third
+    - assert:
+        resource:
+          apiVersion: examples.metacontroller.io/v1alpha1
+          kind: GlobalConfigMap
+          metadata:
+            name: globalsettings
+          status:
+            working: fine
