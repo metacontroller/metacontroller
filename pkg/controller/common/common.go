@@ -97,6 +97,11 @@ type ControllerContext struct {
 
 // NewControllerContext creates a new ControllerContext using given Configuration and metacontroller client
 func NewControllerContext(configuration options.Configuration, mcClient *mcclientset.Clientset) (*ControllerContext, error) {
+	if configuration.ApplyStrategy == string(ApplyStrategyServerSideApply) {
+		if _, err := recreateKey(); err != nil {
+			return nil, err
+		}
+	}
 	// Periodically refresh discovery to pick up newly-installed resources.
 	dc := discovery.NewDiscoveryClientForConfigOrDie(configuration.RestConfig)
 	resources := dynamicdiscovery.NewResourceMap(dc)

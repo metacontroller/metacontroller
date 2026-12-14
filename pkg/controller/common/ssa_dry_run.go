@@ -161,20 +161,15 @@ const (
 // can mean that the update changes an immutable field, or that the desired
 // child is not valid.
 //
-// An Invalid error from the update does not always mean that the hook changed
-// an immutable field. A mutating admission webhook can change a field of the
-// child on CREATE, and the field manager of Metacontroller can own this field.
-// The API server sets the managed fields before the admission webhooks run.
-// Then a forced update dry run sets the field back. If the field is immutable,
-// the API server returns Invalid. A recreate does not help, because the webhook
-// changes the new child again. If desiredUnchanged is true, the desired child
-// did not change since the last apply. Then the function keeps the child. See
+// A CREATE-only webhook can change an owned field. The update dry run then
+// tries to restore the desired value. It can return a difference or Invalid.
+// Use the creation baseline to tell this from changes after creation. See
 // issue 1376.
 //
 // If the function returns an error, Metacontroller must keep the child and
 // must not store a cache entry. The work queue then tries the sync again
 // after a delay.
-func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperation, desiredUnchanged bool) (ssaRecreateDecision, error) {
+func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperation, desiredData []byte, desiredUnchanged bool) (ssaRecreateDecision, error) {
 	result, err := ssaDryRunMatches(ctx, h.client, h.ssaOptions.FieldManager, op.observed, op.desired)
 	switch {
 	case err == nil && result.equal && result.ownershipChanges:
@@ -185,21 +180,22 @@ func (h *ServerSideApply) recreateDecision(ctx context.Context, op *ApplyOperati
 		// apply does not change the child.
 		logging.Logger.Info("Skipping delete and recreate, no changes detected in dry run", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 		return ssaRecreateKeep, nil
-	case err == nil:
-		// The update changes the child. Examine the create below.
-	case apierrors.IsInvalid(err) && desiredUnchanged:
-		// An immutable field cannot change after the create. The desired
-		// child did not change since the last apply. Thus the hook did not
-		// request this change. Limit: another client can cause the Invalid
-		// error, for example if it lowers activeDeadlineSeconds of a Pod.
-		// Then the child keeps the value of that client. See issue 1376.
-		logging.Logger.Info("Dry run rejected the update for server-side apply, but the desired child did not change since the last apply, keeping the child", "parent", describeObject(op.parent), "child", describeObject(op.desired), "reason", err.Error())
-		return ssaRecreateKeep, nil
-	case apierrors.IsInvalid(err):
-		// The API server rejects an update that changes an immutable field,
-		// for example the spec of a Pod. A new child can have this change. The
-		// create dry run below examines if the desired child is valid.
-		logging.Logger.Info("Dry run rejected the update for server-side apply, examining the create of a new child", "parent", describeObject(op.parent), "child", describeObject(op.desired), "reason", err.Error())
+	case err == nil || apierrors.IsInvalid(err):
+		reason := recreateKeepReason(op.observed, op.parent, h.ssaOptions.FieldManager, desiredData, err != nil, desiredUnchanged)
+		if reason != "" {
+			dryRunResult := "different"
+			if err != nil {
+				dryRunResult = "invalid"
+			}
+			logging.Logger.Info("Keeping the child after the server-side apply dry run",
+				"parent", describeObject(op.parent), "child", describeObject(op.desired),
+				"dryRunResult", dryRunResult, "reason", reason)
+			return ssaRecreateKeep, nil
+		}
+		if err != nil {
+			// A new child can have a different value for an immutable field.
+			logging.Logger.Info("Dry run rejected the update for server-side apply, examining the create of a new child", "parent", describeObject(op.parent), "child", describeObject(op.desired), "reason", err.Error())
+		}
 	case apierrors.IsConflict(err) || apierrors.IsNotFound(err):
 		// The child changed or is not available after we read it. The
 		// informer can filter the event, for example for a status change. A
