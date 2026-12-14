@@ -360,33 +360,40 @@ sends the create dry-run of step 3. If the desired child is valid as a new
 object, Metacontroller deletes the child (step 4) and creates it again
 (step 5).
 
-Metacontroller does not send the create dry-run for an Invalid error if the
-desired child did not change since Metacontroller created or applied the
-child. Then the hook did not change an immutable field. A desired child that
-the API server rejected, or that the `OnDelete` method did not apply, does not
-count. The Invalid error can come from a mutating admission webhook (see
-below). Metacontroller keeps the child. It does not try again until one of
-these events occurs:
+An update dry-run can differ from the live child after a mutating webhook
+changed a field during creation. If the field is immutable, the dry-run
+returns Invalid. For both results, Metacontroller checks the creation
+baseline. It keeps the child if the desired child and the live fields
+owned by Metacontroller still match the baseline.
 
-- The desired child changes.
-- The generation of the child changes.
-- Another client changes a field that Metacontroller applied.
+For `Recreate` and `RollingRecreate`, Metacontroller records the baseline
+after the API server reports that server-side apply created the child.
+The baseline is stored in the `metacontroller.io/ssa-recreate-baseline`
+annotation. It contains hashes of the desired child and the owned field
+paths and values returned by the API server. It belongs to the child UID,
+API version, parent and field manager. Metacontroller reserves this
+annotation and can read the baseline after a restart. Metacontroller
+records up to 64 collection hashes in a baseline.
 
-Metacontroller keeps the last desired child in memory only. After a restart,
-Metacontroller does not know the last desired child. Then an Invalid error
-causes the create dry-run of step 3, and Metacontroller can recreate the child
-one time.
+A change to the desired child or to the owned fields can cause replacement.
+For example, another client can lower a Pod's `activeDeadlineSeconds`.
+An update cannot raise the value again. Metacontroller detects the change
+and sends the create dry-run before it deletes the child. Changes to
+unowned fields do not affect the baseline when the managed field paths
+identify their ownership. If conversion between API versions changes
+these paths, Metacontroller can compare the collection as one value.
 
-This rule has a limit. Metacontroller cannot tell an Invalid error from a
-webhook apart from an Invalid error that another client caused after the
-create. Some fields of a Pod can change in only one direction. For example,
-a client can lower `activeDeadlineSeconds`, but not raise it. If another
-client lowers this field, the update dry-run cannot set the value of the hook
-again. The desired child did not change, so Metacontroller keeps the child
-with the lower value. Without this rule, Metacontroller also keeps such a
-child, but each sync gives an error. Issue
-[#1376](https://github.com/metacontroller/metacontroller/issues/1376) tracks
-a better rule.
+Children created before this change can have no baseline. A child can also
+lack a baseline if the annotation write fails, the baseline exceeds the
+collection limit, or Metacontroller stops between creation and the write.
+Metacontroller keeps the original baseline in memory for up to three retries
+after a temporary write error.
+When a child has no baseline, the existing dry-run rules apply. For an
+Invalid result, Metacontroller keeps a child if its memory cache shows that
+the desired child did not change since the last apply. A restart clears this
+cache. The first reconcile with a differing dry-run or an Invalid result
+can then replace the child if a create dry-run passes. The replacement can
+record a new baseline.
 
 If the create dry-run in step 3 returns an Invalid, BadRequest, or Forbidden
 error, Metacontroller does not delete the child. It logs the error and tries
@@ -452,19 +459,12 @@ value of a field that the desired child also sets, the field manager of
 Metacontroller owns this field. Then the update dry-run sets the field back to
 the desired value:
 
-- If the field is mutable, the result is different from the observed child.
-  Metacontroller deletes the child, and the webhook changes the new child
-  again. This can occur again each time the generation of the child changes.
-  It also occurs when another client changes a field that Metacontroller
-  applied.
-- If the field is immutable, the API server returns Invalid. Metacontroller
-  keeps the child if the desired child did not change since the last apply.
-  After a restart, Metacontroller can recreate the child one time.
+- If the field is mutable, the update dry-run can return a different value.
+- If the field is immutable, the update dry-run can return Invalid.
 
-Do not set a field in the desired child if a webhook changes this field on
-create. Issue
-[#1376](https://github.com/metacontroller/metacontroller/issues/1376) tracks
-this risk.
+The create baseline lets Metacontroller keep the child in both cases while
+the desired child and its admitted owned fields stay the same. See
+[#1376](https://github.com/metacontroller/metacontroller/issues/1376).
 
 ### Example of Server-Side Apply
 

@@ -101,7 +101,7 @@ func ChildIsUpToDate(
 	// hash is the same.
 	owned := desired.DeepCopy()
 	addControllerRef(parent, owned)
-	sanitized, _, desiredHash, err := ssaApplyData(owned)
+	sanitized, desiredData, desiredHash, err := ssaApplyData(owned)
 	if err != nil {
 		return false, err
 	}
@@ -115,7 +115,9 @@ func ChildIsUpToDate(
 	}
 
 	result, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
-	keep := apierrors.IsInvalid(err) && isRecreateMethod(method) && desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash)
+	keep := isRecreateMethod(method) && ((err == nil && !result.equal) || apierrors.IsInvalid(err)) &&
+		keepAfterRecreateDryRun(observed, parent, applyOptions.FieldManager, desiredData, err != nil,
+			desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash))
 	if ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash, applyOptions.FieldManager) && dryRunNeedsApply(method, result, err, keep) {
 		// The entry is from a sync that did not apply, for example after a
 		// Forbidden dry-run. Such an entry stops ServerSideApply.Apply until

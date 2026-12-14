@@ -65,6 +65,8 @@ type recreateWebhookCase struct {
 	// wantContainers are the names of the containers that each Pod must have
 	// after the webhook changes it.
 	wantContainers []string
+	// wantImage is the image of the main container after CREATE admission.
+	wantImage string
 }
 
 // desiredWebhookTestPod returns the Pod that the sync hook returns. An empty
@@ -194,11 +196,16 @@ func runRecreateWebhookCase(t *testing.T, c recreateWebhookCase) {
 	if _, err := parentClient.Namespace(c.name).Create(context.TODO(), parent, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	pod := waitForPod(t, f, c.name, func(*v1.Pod) bool { return true })
+	pod := waitForPod(t, f, c.name, func(pod *v1.Pod) bool {
+		return pod.Annotations["metacontroller.io/ssa-recreate-baseline"] != ""
+	})
 	if pod.Annotations["test.metacontroller.io/mutated"] != "true" {
 		t.Fatalf("the webhook did not change the Pod: %v", pod.Annotations)
 	}
 	requireContainers(t, pod, c.wantContainers)
+	if c.wantImage != "" && pod.Spec.Containers[0].Image != c.wantImage {
+		t.Fatalf("main container image = %q, want %q", pod.Spec.Containers[0].Image, c.wantImage)
+	}
 	uid := pod.UID
 	for _, entry := range pod.ManagedFields {
 		t.Logf("managedFields: manager=%q operation=%q fields=%s", entry.Manager, entry.Operation, entry.FieldsV1.String())
@@ -239,12 +246,16 @@ func runRecreateWebhookCase(t *testing.T, c recreateWebhookCase) {
 	// Pod one time, and then keep the new Pod.
 	workingDir.Store(ptr.To("/tmp"))
 	pod = waitForPod(t, f, c.name, func(pod *v1.Pod) bool {
-		return pod.UID != uid && pod.Spec.Containers[0].WorkingDir == "/tmp"
+		return pod.UID != uid && pod.Spec.Containers[0].WorkingDir == "/tmp" &&
+			pod.Annotations["metacontroller.io/ssa-recreate-baseline"] != ""
 	})
 	if pod.Annotations["test.metacontroller.io/mutated"] != "true" {
 		t.Fatalf("the webhook did not change the new Pod: %v", pod.Annotations)
 	}
 	requireContainers(t, pod, c.wantContainers)
+	if c.wantImage != "" && pod.Spec.Containers[0].Image != c.wantImage {
+		t.Fatalf("replacement container image = %q, want %q", pod.Spec.Containers[0].Image, c.wantImage)
+	}
 	uid = pod.UID
 	changePodGeneration(t, f, c.name, 1800)
 	requireSameUID(t, f, c.name, uid)
@@ -362,5 +373,20 @@ func TestRecreate_whenWebhookChangesImmutableFieldOnCreate_keepsChild(t *testing
 		]`,
 		wantDryRunInvalid: true,
 		wantContainers:    []string{"main"},
+	})
+}
+
+// TestRecreate_whenWebhookChangesMutableFieldOnCreate_keepsChild tests that
+// a differing update dry run does not replace a Pod with the admitted image.
+func TestRecreate_whenWebhookChangesMutableFieldOnCreate_keepsChild(t *testing.T) {
+	runRecreateWebhookCase(t, recreateWebhookCase{
+		name:       "ssa-recreate-webhook-mutable",
+		parentKind: "SSARecreateWebhookMutableParent",
+		createPatch: `[
+			{"op":"add","path":"/metadata/annotations","value":{"test.metacontroller.io/mutated":"true"}},
+			{"op":"replace","path":"/spec/containers/0/image","value":"busybox:1.36"}
+		]`,
+		wantContainers: []string{"main"},
+		wantImage:      "busybox:1.36",
 	})
 }

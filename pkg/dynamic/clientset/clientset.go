@@ -47,6 +47,8 @@ func NewClientset(config *rest.Config, resources *dynamicdiscovery.ResourceMap, 
 }
 
 func New(config *rest.Config, resources *dynamicdiscovery.ResourceMap) (*Clientset, error) {
+	config = rest.CopyConfig(config)
+	config.Wrap(withPatchResponseStatus)
 	dc, err := dynamic.NewForConfig(config)
 	if err != nil {
 		return nil, fmt.Errorf("can't create dynamic client when creating clientset: %w", err)
