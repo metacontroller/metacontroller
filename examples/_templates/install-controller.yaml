@@ -21,9 +21,22 @@ spec:
         # Keep the apply out of a pipe, so that set -e stops the script when it fails.
         out="$(kubectl apply -k "$KUSTOMIZATION" -o name)"
         crds="$(printf '%s\n' "$out" | grep '^customresourcedefinition' || true)"
-        # Wait until the API server serves the new CRDs.
+        # Wait until the API server serves the new CRDs. Directly after the
+        # create, a CRD can have status.conditions: null. Then kubectl wait
+        # fails at once with "accessor error" and does not wait. Try again
+        # only for this error. Stop at once for all other errors.
         if [ -n "$crds" ]; then
-          kubectl wait --for=condition=Established --timeout=60s $crds
+          tries=0
+          until out="$(kubectl wait --for=condition=Established --timeout=60s $crds 2>&1)"; do
+            echo "$out" >&2
+            tries=$((tries + 1))
+            case "$out" in
+              *"accessor error"*) [ "$tries" -lt 10 ] || exit 1 ;;
+              *) exit 1 ;;
+            esac
+            sleep 1
+          done
+          echo "$out"
         fi
   cleanup:
   - script:

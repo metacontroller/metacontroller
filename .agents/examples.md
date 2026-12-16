@@ -105,6 +105,10 @@ and keeps the JUnit report.
   registers the cleanup of a step when the step starts. It runs the cleanups
   of the steps in the reverse order. Thus, to run a cleanup operation before
   the deletion (for example, to remove finalizers), put it in a later step.
+- Directly after the create, a CRD can have `status.conditions: null`. Then
+  `kubectl wait --for=condition=Established` fails at once with
+  `.status.conditions accessor error`. It does not wait. The install template
+  tries again only for this error.
 - A list in an assertion must match in full: the same length and the same
   items.
 - Chainsaw does not create the report directory. `make e2e-chainsaw` creates it.
