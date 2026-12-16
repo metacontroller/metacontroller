@@ -337,6 +337,7 @@ func sanitizeForSSACompare(obj *unstructured.Unstructured) *unstructured.Unstruc
 
 	// prevent setting last applied values in the new object
 	nullifyLastAppliedAnnotation(c)
+	stripRecreateBaseline(c)
 
 	return c
 }
@@ -373,15 +374,16 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 
 	h.claimOwnership(op)
 
-	var data []byte
-	var desiredHash uint64
-	var err error
-	op.desired, data, desiredHash, err = ssaApplyData(op.desired)
+	sanitized, data, desiredHash, err := ssaApplyData(op.desired)
 	if err != nil {
 		return err
 	}
+	op.desired = sanitized
 	cacheKeyName := lastUpdateCacheKey(h.client, op.desired)
 	method := op.updateStrategy.GetMethod(h.client.Group, h.client.Kind)
+	if wait, err := h.retryRecreateBaseline(ctx, op, cacheKeyName, method); wait || err != nil {
+		return err
+	}
 
 	storeState := func(obj *unstructured.Unstructured) {
 		lastUpdatedCache.Set(cacheKeyName, method, desiredHash, obj.GetGeneration(), obj.GetResourceVersion(), obj.GetUID(), ownedFieldsHash(obj, h.ssaOptions.FieldManager))
@@ -400,11 +402,6 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	}
 
 	if op.observed != nil {
-		if op.observed.GetDeletionTimestamp() != nil {
-			logging.Logger.Info("Not updating", "parent", op.parent, "child", op.desired, "reason", "Pending deletion of child object")
-			return nil
-		}
-
 		// An entry from a sync with another update method does not stop
 		// this sync. For example, an OnDelete sync does not update the
 		// child. A rolling update must update it.
@@ -436,7 +433,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			// and recreate can disturb some resources, for example Jobs and
 			// Pods.
 			unchanged := desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKeyName, op.observed, desiredHash)
-			decision, err := h.recreateDecision(ctx, op, unchanged)
+			decision, err := h.recreateDecision(ctx, op, data, unchanged)
 			if err != nil {
 				return err
 			}
@@ -511,10 +508,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	}
 
 	// create or update the object using server-side apply
-	patched, err := h.client.Namespace(op.desired.GetNamespace()).Patch(ctx, op.desired.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
-		FieldManager: h.ssaOptions.FieldManager,
-		Force:        ptr.To(true),
-	})
+	patched, baseline, err := h.applyChild(ctx, op, data, method)
 
 	if err != nil {
 		switch {
@@ -529,7 +523,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	}
 
 	storeState(patched)
-	return nil
+	return h.persistNewRecreateBaseline(ctx, op.parent, patched, cacheKeyName, baseline)
 }
 
 func (h *baseApply) claimOwnership(op *ApplyOperation) {

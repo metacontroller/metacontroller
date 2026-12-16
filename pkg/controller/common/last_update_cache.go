@@ -36,7 +36,8 @@ type lastUpdate struct {
 	// the apply. If the UID and the hash do not change, the entry keeps
 	// applied after a sync that does not apply. Examples are a dry run that
 	// the API server rejected, and the OnDelete method. The recreate
-	// rule of issue 1376 uses this field. See desiredUnchangedSinceLastApply.
+	// fallback for a child without a creation baseline uses this field. See
+	// desiredUnchangedSinceLastApply.
 	applied bool
 	// liveMatch is true if the live child matched the desired child of hash
 	// at resourcegeneration (or at resourceversion if the generation is 0).
@@ -48,7 +49,7 @@ type lastUpdate struct {
 	//   - After an in-place apply (ssaRecreateApply). If admission rejects
 	//     this apply with Forbidden, BadRequest, or Invalid, Metacontroller
 	//     keeps the child and stores the entry from the observed child.
-	//   - After the Invalid dry run of issue 1376 (ssaRecreateKeep).
+	//   - After a dry run that keeps the child based on creation history.
 	// In each case, Metacontroller keeps the child as it is, so the rollout
 	// must not wait for it. A sync that does not apply sets liveMatch to
 	// false. A rolling update uses this field. See ChildIsUpToDate.
@@ -59,6 +60,7 @@ type lastUpdate struct {
 	// ownedFieldsHash is the hash of the server-side apply managedFields
 	// entry of Metacontroller. See ownedFieldsHash.
 	ownedFieldsHash uint64
+	pendingBaseline *pendingRecreateBaseline
 }
 
 type LastUpdateCache struct {
