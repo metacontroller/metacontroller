@@ -23,16 +23,20 @@ spec:
         crds="$(printf '%s\n' "$out" | grep '^customresourcedefinition' || true)"
         # Wait until the API server serves the new CRDs. Directly after the
         # create, a CRD can have status.conditions: null. Then kubectl wait
-        # fails at once and does not wait, so try again.
+        # fails at once with "accessor error" and does not wait. Try again
+        # only for this error. Stop at once for all other errors.
         if [ -n "$crds" ]; then
           tries=0
-          until kubectl wait --for=condition=Established --timeout=60s $crds; do
+          until out="$(kubectl wait --for=condition=Established --timeout=60s $crds 2>&1)"; do
+            echo "$out" >&2
             tries=$((tries + 1))
-            if [ "$tries" -ge 10 ]; then
-              exit 1
-            fi
+            case "$out" in
+              *"accessor error"*) [ "$tries" -lt 10 ] || exit 1 ;;
+              *) exit 1 ;;
+            esac
             sleep 1
           done
+          echo "$out"
         fi
   cleanup:
   - script:
