@@ -366,26 +366,27 @@ returns Invalid. For both results, Metacontroller checks the creation
 baseline. It keeps the child if the desired child and the live fields
 owned by Metacontroller still match the baseline.
 
-For `Recreate` and `RollingRecreate`, Metacontroller records the baseline
-after the API server reports that server-side apply created the child.
-The baseline is stored in the `metacontroller.io/ssa-recreate-baseline`
-annotation. It contains hashes of the desired child and the owned field
-paths and values returned by the API server. It belongs to the child UID,
-API version, parent and field manager. Metacontroller reserves this
-annotation and can read the baseline after a restart. Metacontroller
-records up to 64 collection hashes in a baseline.
+Metacontroller records a baseline for `Recreate` and `RollingRecreate`.
+It waits for the API server to confirm that it created the child.
+It then writes the `metacontroller.io/ssa-recreate-baseline` annotation.
+One hash identifies the desired child.
+A second hash covers all field paths and values that Metacontroller owned at creation.
 
-A change to the desired child or to the owned fields can cause replacement.
+Metacontroller reads the annotation after a restart.
+It checks the child UID and API version.
+It also checks the parent UID and field manager.
+
+A change to the desired child or an owned field can cause replacement.
 For example, another client can lower a Pod's `activeDeadlineSeconds`.
-An update cannot raise the value again. Metacontroller detects the change
-and sends the create dry-run before it deletes the child. Changes to
-unowned fields do not affect the baseline when the managed field paths
-identify their ownership. If conversion between API versions changes
-these paths, Metacontroller can compare the collection as one value.
+An update cannot raise the value again.
+Metacontroller detects the change and sends a create dry-run before deletion.
+For a collection, it excludes fields that another manager owns in the same API version.
+It compares the remaining fields with the baseline.
+It cannot use ownership paths from another API version for this comparison.
 
 Children created before this change can have no baseline. A child can also
-lack a baseline if the annotation write fails, the baseline exceeds the
-collection limit, or Metacontroller stops between creation and the write.
+lack a baseline if the annotation write fails or Metacontroller stops before the write.
+Metacontroller treats an annotation from an older baseline format as a missing baseline.
 Metacontroller keeps the original baseline in memory for up to three retries
 after a temporary write error.
 When a child has no baseline, the existing dry-run rules apply. For an

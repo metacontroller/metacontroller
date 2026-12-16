@@ -18,8 +18,6 @@ package common
 
 import (
 	"encoding/json"
-	"maps"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -30,43 +28,10 @@ import (
 
 type managedFieldTree map[string]managedFieldTree
 
-const maxRecreateCollectionDigests = 64
-
-type recreateCollectionProjection struct {
-	digest   string
-	granular bool
-}
-
-type recreateFieldProjection struct {
-	fields      string
-	collections []recreateCollectionProjection
-}
-
-func (p recreateFieldProjection) collectionDigests() string {
-	var result strings.Builder
-	result.Grow(recreateDigestSize * len(p.collections))
-	for _, collection := range p.collections {
-		result.WriteString(collection.digest)
-	}
-	return result.String()
-}
-
-func (p recreateFieldProjection) matches(fields, collections string) bool {
-	if p.fields != fields || len(collections) != recreateDigestSize*len(p.collections) {
-		return false
-	}
-	for i, collection := range p.collections {
-		if !collection.granular && collection.digest != collections[i*recreateDigestSize:(i+1)*recreateDigestSize] {
-			return false
-		}
-	}
-	return true
-}
-
 // recreateOwnedProjection includes the owned field paths and their values.
 // An empty projection means the manager owns no fields at this API version.
 // The function returns false if it cannot read the managed fields.
-func recreateOwnedProjection(obj *unstructured.Unstructured, manager string) (recreateFieldProjection, bool) {
+func recreateOwnedProjection(obj *unstructured.Unstructured, manager string) (string, bool) {
 	entries := obj.GetManagedFields()
 	for _, entry := range entries {
 		if entry.Manager != manager || entry.Operation != metav1.ManagedFieldsOperationApply ||
@@ -75,7 +40,7 @@ func recreateOwnedProjection(obj *unstructured.Unstructured, manager string) (re
 		}
 		var fields managedFieldTree
 		if err := json.Unmarshal(entry.FieldsV1.GetRawBytes(), &fields); err != nil || len(fields) == 0 {
-			return recreateFieldProjection{}, false
+			return "", false
 		}
 		delete(fields, "f:status")
 		metadata := fields["f:metadata"]
@@ -90,13 +55,13 @@ func recreateOwnedProjection(obj *unstructured.Unstructured, manager string) (re
 			}
 		}
 		if len(fields) == 0 {
-			return recreateFieldProjection{}, false
+			return "", false
 		}
 
 		var otherOwners []managedFieldTree
 		for _, other := range entries {
-			if other.Subresource != "" || other.FieldsV1 == nil ||
-				(other.Manager == manager && other.Operation == metav1.ManagedFieldsOperationApply && other.APIVersion == entry.APIVersion) {
+			if other.Subresource != "" || other.FieldsV1 == nil || other.APIVersion != entry.APIVersion ||
+				(other.Manager == manager && other.Operation == metav1.ManagedFieldsOperationApply) {
 				continue
 			}
 			var otherFields managedFieldTree
@@ -104,34 +69,30 @@ func recreateOwnedProjection(obj *unstructured.Unstructured, manager string) (re
 				otherOwners = append(otherOwners, otherFields)
 			}
 		}
-		collections := make(map[string]recreateCollectionProjection)
-		projected, ok := projectManagedFields(fields, sanitizeForSSACompare(obj).Object, true, otherOwners, nil, collections)
+		projected, ok := projectManagedFields(fields, sanitizeForSSACompare(obj).Object, true, otherOwners)
 		if !ok {
-			return recreateFieldProjection{}, false
+			return "", false
 		}
 		data, err := json.Marshal(projected)
 		if err != nil {
-			return recreateFieldProjection{}, false
+			return "", false
 		}
 
-		result := recreateFieldProjection{fields: fingerprint(data)}
-		for _, path := range slices.Sorted(maps.Keys(collections)) {
-			result.collections = append(result.collections, collections[path])
-		}
-		return result, true
+		return fingerprint(data), true
 	}
-	return recreateFieldProjection{}, true
+	return "", true
 }
 
 // projectManagedFields selects values by the FieldsV1 paths. An empty node
 // owns the value at its path. A "." entry owns only the presence of the
 // enclosing map or list item. Other managers can own fields below that item.
-func projectManagedFields(fields managedFieldTree, node any, present bool, otherOwners []managedFieldTree, path []string, collections map[string]recreateCollectionProjection) (any, bool) {
+func projectManagedFields(fields managedFieldTree, node any, present bool, otherOwners []managedFieldTree) (any, bool) {
 	switch {
 	case fields == nil:
 		return nil, false
 	case len(fields) == 0:
-		return projectManagedLeaf(node, present, otherOwners, path, collections)
+		// Include presence so a missing field differs from a field set to null.
+		return []any{present, withoutManagedDescendants(node, otherOwners)}, true
 	}
 	result := make(map[string]any, len(fields))
 	for element, children := range fields {
@@ -152,7 +113,7 @@ func projectManagedFields(fields managedFieldTree, node any, present bool, other
 				nextOwners = append(nextOwners, next)
 			}
 		}
-		result[canonical], ok = projectManagedFields(children, value, found, nextOwners, append(path, canonical), collections)
+		result[canonical], ok = projectManagedFields(children, value, found, nextOwners)
 		if !ok {
 			return nil, false
 		}
@@ -160,48 +121,86 @@ func projectManagedFields(fields managedFieldTree, node any, present bool, other
 	return result, true
 }
 
-// projectManagedLeaf hashes collections separately. A descendant path owned
-// by another manager identifies a granular collection, even if admission
-// added fields before the other manager owned them. An atomic collection
-// owns its entire value. If versions rename paths, only paths that resolve
-// against the current object supply evidence of descendant ownership.
-func projectManagedLeaf(node any, present bool, otherOwners []managedFieldTree, path []string, collections map[string]recreateCollectionProjection) (any, bool) {
-	var kind string
-	switch node.(type) {
+func withoutManagedDescendants(node any, owners []managedFieldTree) any {
+	if len(owners) == 0 {
+		return node
+	}
+	switch value := node.(type) {
 	case map[string]any:
-		kind = "map"
-	case []any:
-		kind = "list"
-	default:
-		// Record presence so that an absent field differs from a null field.
-		return []any{"value", present, node}, true
-	}
-	if len(collections) == maxRecreateCollectionDigests {
-		return nil, false
-	}
-	value, err := json.Marshal(node)
-	if err != nil {
-		return nil, false
-	}
-	key, err := json.Marshal(path)
-	if err != nil {
-		return nil, false
-	}
-	collections[string(key)] = recreateCollectionProjection{
-		digest: fingerprint(value), granular: hasManagedDescendant(otherOwners, node),
-	}
-	return []any{kind, present}, true
-}
-
-func hasManagedDescendant(otherOwners []managedFieldTree, node any) bool {
-	for _, owner := range otherOwners {
-		for path := range owner {
-			if _, _, found, valid := selectManagedField(path, node); found && valid {
-				return true
+		result := make(map[string]any, len(value))
+		for key, child := range value {
+			var children []managedFieldTree
+			for _, owner := range owners {
+				if fields := owner["f:"+key]; fields != nil {
+					children = append(children, fields)
+				}
+			}
+			if filtered, keep := withoutManagedValue(child, children); keep {
+				result[key] = filtered
 			}
 		}
+		return result
+	case []any:
+		indexOwners := make(map[int][]managedFieldTree)
+		for _, owner := range owners {
+			for selector, fields := range owner {
+				if fields == nil {
+					continue
+				}
+				index, found := managedListIndex(selector, value)
+				if found {
+					indexOwners[index] = append(indexOwners[index], fields)
+				}
+			}
+		}
+		result := make([]any, 0, len(value))
+		for i, child := range value {
+			if filtered, keep := withoutManagedValue(child, indexOwners[i]); keep {
+				result = append(result, filtered)
+			}
+		}
+		return result
+	default:
+		return node
 	}
-	return false
+}
+
+func withoutManagedValue(value any, owners []managedFieldTree) (any, bool) {
+	var ownsPresence bool
+	for _, owner := range owners {
+		if len(owner) == 0 {
+			return nil, false
+		}
+		if _, ok := owner["."]; ok {
+			ownsPresence = true
+		}
+	}
+	filtered := withoutManagedDescendants(value, owners)
+	switch item := filtered.(type) {
+	case map[string]any:
+		return item, len(item) != 0 || !ownsPresence
+	case []any:
+		return item, len(item) != 0 || !ownsPresence
+	default:
+		return filtered, true
+	}
+}
+
+func managedListIndex(selector string, list []any) (int, bool) {
+	kind, value, ok := strings.Cut(selector, ":")
+	if !ok {
+		return 0, false
+	}
+	switch kind {
+	case "i":
+		index, err := strconv.Atoi(value)
+		return index, err == nil && index >= 0 && index < len(list)
+	case "k", "v":
+		_, index, valid := selectManagedListIndex(kind, value, list)
+		return index, valid && index >= 0
+	default:
+		return 0, false
+	}
 }
 
 // selectManagedField resolves a field name or a list selector. It also
@@ -234,15 +233,24 @@ func selectManagedField(path string, node any) (string, any, bool, bool) {
 }
 
 func selectManagedListItem(kind, key string, node any) (string, any, bool, bool) {
+	items, _ := node.([]any)
+	path, index, valid := selectManagedListIndex(kind, key, items)
+	if !valid || index < 0 {
+		return path, nil, false, valid
+	}
+	return path, items[index], true, true
+}
+
+func selectManagedListIndex(kind, key string, items []any) (string, int, bool) {
 	var selector any
 	if err := k8sjson.Unmarshal([]byte(key), &selector); err != nil {
-		return "", nil, false, false
+		return "", -1, false
 	}
 	match := func(item any) bool { return DeepEqual(selector, item) }
 	if kind == "k" {
 		keys, ok := selector.(map[string]any)
 		if !ok || len(keys) == 0 {
-			return "", nil, false, false
+			return "", -1, false
 		}
 		match = func(item any) bool {
 			fields, _ := item.(map[string]any)
@@ -257,19 +265,16 @@ func selectManagedListItem(kind, key string, node any) (string, any, bool, bool)
 	}
 	canonical, err := json.Marshal(selector)
 	if err != nil {
-		return "", nil, false, false
+		return "", -1, false
 	}
-	var value any
-	found := false
-	items, _ := node.([]any)
-	for _, item := range items {
+	found := -1
+	for index, item := range items {
 		if match(item) {
-			if found {
-				return "", nil, false, false
+			if found >= 0 {
+				return "", -1, false
 			}
-			found = true
-			value = item
+			found = index
 		}
 	}
-	return kind + ":" + string(canonical), value, found, true
+	return kind + ":" + string(canonical), found, true
 }

@@ -23,6 +23,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
@@ -107,6 +108,7 @@ func TestRecreateBaseline_whenCreationIsConfirmed_usesAdmittedValuesAfterCacheMi
 						writes++
 						body := &unstructured.Unstructured{}
 						require.NoError(t, json.NewDecoder(req.Body).Decode(&body.Object))
+						require.Len(t, body.Object["metadata"], 3)
 						require.Equal(t, live.GetUID(), body.GetUID())
 						require.Equal(t, live.GetResourceVersion(), body.GetResourceVersion())
 						require.NotEmpty(t, body.GetAnnotations()[recreateBaselineAnnotation])
@@ -277,7 +279,7 @@ func TestRecreateBaseline_whenAnnotationIsUnusable_usesLegacyInvalidFallback(t *
 	require.NoError(t, err)
 	baseline := recreateBaseline(live, parent, ssaTestOptions.FieldManager, data)
 	require.NotEmpty(t, baseline)
-	for _, marker := range []string{"", "unsupported", "v2" + baseline[2:], baseline + "invalid"} {
+	for _, marker := range []string{"", "unsupported", "v1" + baseline[2:] + ":", baseline + "invalid"} {
 		live.SetAnnotations(map[string]string{recreateBaselineAnnotation: marker})
 		require.True(t, keepAfterRecreateDryRun(live, parent, ssaTestOptions.FieldManager, data, true, true))
 		require.False(t, keepAfterRecreateDryRun(live, parent, ssaTestOptions.FieldManager, data, true, false))
@@ -291,34 +293,84 @@ func TestRecreateBaseline_whenAnnotationIsUnusable_usesLegacyInvalidFallback(t *
 	require.True(t, keepAfterRecreateDryRun(replacement, parent, ssaTestOptions.FieldManager, data, true, true))
 }
 
+func TestRecreateBaseline_whenChildHasManyCollections_detectsDrift(t *testing.T) {
+	parent := newTestParent()
+	desired, child := recreateWebhookChild(t, parent, "many-collections")
+	fields := managedFieldTree{}
+	for i := range 65 {
+		name := "list" + strconv.Itoa(i)
+		fields["f:"+name] = managedFieldTree{}
+		require.NoError(t, unstructured.SetNestedSlice(child.Object, []any{"original"}, "spec", name))
+	}
+	fieldSet, err := json.Marshal(managedFieldTree{"f:spec": fields})
+	require.NoError(t, err)
+	entries := child.GetManagedFields()
+	entries[0].FieldsV1 = metav1.NewFieldsV1(string(fieldSet))
+	child.SetManagedFields(entries)
+	addControllerRef(parent, desired)
+	_, data, _, err := ssaApplyData(desired)
+	require.NoError(t, err)
+	marker := recreateBaseline(child, parent, ssaTestOptions.FieldManager, data)
+	require.NotEmpty(t, marker)
+	child.SetAnnotations(map[string]string{recreateBaselineAnnotation: marker})
+	require.True(t, keepAfterRecreateDryRun(child, parent, ssaTestOptions.FieldManager, data, false, false))
+	require.NoError(t, unstructured.SetNestedSlice(child.Object, []any{"changed"}, "spec", "list64"))
+	require.False(t, keepAfterRecreateDryRun(child, parent, ssaTestOptions.FieldManager, data, false, false))
+}
+
 func TestRecreateOwnedProjection_whenOtherManagerAddsGranularFields_ignoresTheirValues(t *testing.T) {
 	parent := newTestParent()
 	_, created := recreateWebhookChild(t, parent, "baseline-granular")
 	require.NoError(t, unstructured.SetNestedMap(created.Object, map[string]any{"admitted": "unchanged"}, "spec", "options"))
-	require.NoError(t, unstructured.SetNestedSlice(created.Object, []any{}, "spec", "flags"))
+	require.NoError(t, unstructured.SetNestedSlice(created.Object, []any{"admitted"}, "spec", "flags"))
 	require.NoError(t, unstructured.SetNestedSlice(created.Object, []any{}, "spec", "atomic"))
+	require.NoError(t, unstructured.SetNestedSlice(created.Object, []any{map[string]any{"name": "admitted", "value": "original"}}, "spec", "entries"))
 	entries := created.GetManagedFields()
-	entries[0].FieldsV1 = metav1.NewFieldsV1(`{"f:spec":{"f:options":{},"f:flags":{},"f:atomic":{}}}`)
+	entries[0].FieldsV1 = metav1.NewFieldsV1(`{"f:spec":{"f:options":{},"f:flags":{},"f:atomic":{},"f:entries":{}}}`)
 	created.SetManagedFields(entries)
 	before, ok := recreateOwnedProjection(created, ssaTestOptions.FieldManager)
 	require.True(t, ok)
-	require.NotEmpty(t, before.fields)
+	require.NotEmpty(t, before)
 
 	live := created.DeepCopy()
 	require.NoError(t, unstructured.SetNestedMap(live.Object, map[string]any{"admitted": "unchanged", "external": "value"}, "spec", "options"))
-	require.NoError(t, unstructured.SetNestedSlice(live.Object, []any{"external"}, "spec", "flags"))
+	require.NoError(t, unstructured.SetNestedSlice(live.Object, []any{"admitted", "external"}, "spec", "flags"))
+	require.NoError(t, unstructured.SetNestedSlice(live.Object, []any{
+		map[string]any{"name": "admitted", "value": "original", "external": true},
+		map[string]any{"name": "external", "value": "external"},
+	}, "spec", "entries"))
 	live.SetManagedFields(append(entries, metav1.ManagedFieldsEntry{
-		Manager: "other", Operation: metav1.ManagedFieldsOperationUpdate, APIVersion: testutils.TestGroup + "/v1beta1",
-		FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:options":{"f:external":{}},"f:flags":{"v:\"external\"":{}}}}`),
+		Manager: "other", Operation: metav1.ManagedFieldsOperationUpdate, APIVersion: live.GetAPIVersion(),
+		FieldsV1: metav1.NewFieldsV1(`{"f:spec":{"f:options":{"f:external":{}},"f:flags":{"v:\"external\"":{}},"f:entries":{"k:{\"name\":\"admitted\"}":{"f:external":{}},"k:{\"name\":\"external\"}":{".":{},"f:name":{},"f:value":{}}}}}`),
 	}))
 	after, ok := recreateOwnedProjection(live, ssaTestOptions.FieldManager)
 	require.True(t, ok)
-	require.True(t, after.matches(before.fields, before.collectionDigests()))
+	require.Equal(t, before, after)
+
+	crossVersion := live.DeepCopy()
+	otherEntries := crossVersion.GetManagedFields()
+	otherEntries[1].APIVersion = testutils.TestGroup + "/v1beta1"
+	crossVersion.SetManagedFields(otherEntries)
+	after, ok = recreateOwnedProjection(crossVersion, ssaTestOptions.FieldManager)
+	require.True(t, ok)
+	require.NotEqual(t, before, after)
+
+	drifted := live.DeepCopy()
+	require.NoError(t, unstructured.SetNestedField(drifted.Object, "changed", "spec", "options", "admitted"))
+	after, ok = recreateOwnedProjection(drifted, ssaTestOptions.FieldManager)
+	require.True(t, ok)
+	require.NotEqual(t, before, after)
+
+	drifted = live.DeepCopy()
+	require.NoError(t, unstructured.SetNestedSlice(drifted.Object, []any{"replacement", "external"}, "spec", "flags"))
+	after, ok = recreateOwnedProjection(drifted, ssaTestOptions.FieldManager)
+	require.True(t, ok)
+	require.NotEqual(t, before, after)
 
 	require.NoError(t, unstructured.SetNestedSlice(live.Object, []any{"external"}, "spec", "atomic"))
 	after, ok = recreateOwnedProjection(live, ssaTestOptions.FieldManager)
 	require.True(t, ok)
-	require.False(t, after.matches(before.fields, before.collectionDigests()))
+	require.NotEqual(t, before, after)
 }
 
 func TestRecreateBaseline_whenAnnotationWriteTemporarilyFails_retriesWithCreationFingerprint(t *testing.T) {

@@ -40,6 +40,7 @@ import (
 
 const (
 	recreateBaselineAnnotation = "metacontroller.io/ssa-recreate-baseline"
+	recreateBaselineVersion    = "v2"
 	recreateDigestSize         = sha256.Size * 2
 )
 
@@ -71,21 +72,20 @@ func recreateBaseline(child, parent *unstructured.Unstructured, manager string, 
 		return ""
 	}
 	owned, ok := recreateOwnedProjection(child, manager)
-	if !ok || owned.fields == "" {
+	if !ok || owned == "" {
 		return ""
 	}
-	return strings.Join([]string{"v1", recreateBaselineScope(child.GetUID(), child.GetAPIVersion(), parent, manager),
-		fingerprint(desired), owned.fields, owned.collectionDigests()}, ":")
+	return strings.Join([]string{recreateBaselineVersion, recreateBaselineScope(child.GetUID(), child.GetAPIVersion(), parent, manager),
+		fingerprint(desired), owned}, ":")
 }
 
 // keepAfterRecreateDryRun is called only when an update dry run differs or
 // returns Invalid. Creation evidence takes precedence over the legacy cache.
 func keepAfterRecreateDryRun(child, parent *unstructured.Unstructured, manager string, desired []byte, invalid, desiredUnchanged bool) bool {
-	marker := strings.SplitN(child.GetAnnotations()[recreateBaselineAnnotation], ":", 5)
-	if len(marker) != 5 || marker[0] != "v1" || marker[1] != recreateBaselineScope(child.GetUID(), child.GetAPIVersion(), parent, manager) ||
+	marker := strings.SplitN(child.GetAnnotations()[recreateBaselineAnnotation], ":", 4)
+	if len(marker) != 4 || marker[0] != recreateBaselineVersion || marker[1] != recreateBaselineScope(child.GetUID(), child.GetAPIVersion(), parent, manager) ||
 		len(marker[2]) != recreateDigestSize || len(marker[3]) != recreateDigestSize ||
-		len(marker[4]) > maxRecreateCollectionDigests*recreateDigestSize || len(marker[4])%recreateDigestSize != 0 ||
-		!validHex(marker[2]) || !validHex(marker[3]) || !validHex(marker[4]) {
+		!validHex(marker[2]) || !validHex(marker[3]) {
 		return invalid && desiredUnchanged
 	}
 	if marker[2] != fingerprint(desired) {
@@ -95,7 +95,7 @@ func keepAfterRecreateDryRun(child, parent *unstructured.Unstructured, manager s
 	if !ok {
 		return invalid && desiredUnchanged
 	}
-	return owned.matches(marker[3], marker[4])
+	return owned == marker[3]
 }
 
 func validHex(digest string) bool {
@@ -126,12 +126,11 @@ func writeRecreateBaseline(ctx context.Context, client *dynamicclientset.Resourc
 		if live.GetResourceVersion() == "" {
 			return errors.New("child has no resource version")
 		}
-		patch, err := json.Marshal(struct {
-			Metadata metav1.ObjectMeta `json:"metadata"`
-		}{Metadata: metav1.ObjectMeta{
-			UID: live.GetUID(), ResourceVersion: live.GetResourceVersion(),
-			Annotations: map[string]string{recreateBaselineAnnotation: baseline},
-		}})
+		changes := &unstructured.Unstructured{}
+		changes.SetUID(live.GetUID())
+		changes.SetResourceVersion(live.GetResourceVersion())
+		changes.SetAnnotations(map[string]string{recreateBaselineAnnotation: baseline})
+		patch, err := json.Marshal(changes.Object)
 		if err != nil {
 			return err
 		}
@@ -208,7 +207,7 @@ func (h *ServerSideApply) retryRecreateBaseline(ctx context.Context, op *ApplyOp
 	}
 	pending := *entry.pendingBaseline
 	scope := recreateBaselineScope(entry.uid, op.desired.GetAPIVersion(), op.parent, h.ssaOptions.FieldManager)
-	if !strings.HasPrefix(pending.fingerprint, "v1:"+scope+":") {
+	if !strings.HasPrefix(pending.fingerprint, recreateBaselineVersion+":"+scope+":") {
 		return false, nil
 	}
 
