@@ -31,6 +31,7 @@ import (
 	client "metacontroller/pkg/client/generated/clientset/internalclientset/typed/metacontroller/v1alpha1"
 	k8s "metacontroller/pkg/third_party/kubernetes"
 
+	"k8s.io/klog/v2"
 	"k8s.io/utils/ptr"
 )
 
@@ -83,7 +84,7 @@ func (m *ControllerRevisionManager) adoptControllerRevision(ctx context.Context,
 	if err := m.CanAdopt(); err != nil {
 		return fmt.Errorf("can't adopt ControllerRevision %v/%v (%v): %w", obj.GetNamespace(), obj.GetName(), obj.GetUID(), err)
 	}
-	logging.Logger.Info("Adopting ControllerRevision", "parent", m.Controller, "child", obj)
+	logging.Logger.Info("Adopting ControllerRevision", "parentKind", m.parentKind.Kind, "parent", klog.KObj(m.Controller), "child", klog.KObj(obj))
 	controllerRef := metav1.OwnerReference{
 		APIVersion:         m.parentKind.GroupVersion().String(),
 		Kind:               m.parentKind.Kind,
@@ -106,7 +107,7 @@ func (m *ControllerRevisionManager) adoptControllerRevision(ctx context.Context,
 }
 
 func (m *ControllerRevisionManager) releaseControllerRevision(ctx context.Context, obj *v1alpha1.ControllerRevision) error {
-	logging.Logger.Info("Releasing ControllerRevision", "parent", m.Controller, "child", obj)
+	logging.Logger.Info("Releasing ControllerRevision", "parentKind", m.parentKind.Kind, "parent", klog.KObj(m.Controller), "child", klog.KObj(obj))
 	_, err := m.client.UpdateWithRetries(ctx, obj, func(obj *v1alpha1.ControllerRevision) bool {
 		ownerRefs := removeOwnerReference(obj.GetOwnerReferences(), m.Controller.GetUID())
 		obj.SetOwnerReferences(ownerRefs)
