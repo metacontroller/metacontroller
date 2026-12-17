@@ -371,6 +371,10 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		return nil
 	}
 
+	if err := validateDesiredName(op.desired); err != nil {
+		return err
+	}
+
 	h.claimOwnership(op)
 
 	var data []byte
@@ -402,6 +406,11 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	if op.observed != nil {
 		if op.observed.GetDeletionTimestamp() != nil {
 			logging.Logger.Info("Not updating", "parent", op.parent, "child", op.desired, "reason", "Pending deletion of child object")
+			return nil
+		}
+
+		op.observed = h.recoverManagedFieldsMove(ctx, op, method)
+		if op.observed == nil {
 			return nil
 		}
 
@@ -504,13 +513,21 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 					return nil
 				}
 			}
-			// we intentionally fall through to the server-side apply below, which will update or create the object as needed
+			// we intentionally fall through to the server-side apply below, which will update the object as needed
 		default:
 			return fmt.Errorf("invalid update strategy for %v: unknown method %q", h.client.Kind, method)
 		}
 	}
 
-	// create or update the object using server-side apply
+	if op.observed == nil {
+		// The informer shows only the children that the parent owns. Thus
+		// another object with this name can exist. createChild does not
+		// change such an object (issue 1383).
+		logging.Logger.Info("Creating", "parent", describeObject(op.parent), "child", describeObject(op.desired))
+		return h.createChild(ctx, op, cacheKeyName, method, desiredHash, storeState)
+	}
+
+	// update the object using server-side apply
 	patched, err := h.client.Namespace(op.desired.GetNamespace()).Patch(ctx, op.desired.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
 		FieldManager: h.ssaOptions.FieldManager,
 		Force:        ptr.To(true),

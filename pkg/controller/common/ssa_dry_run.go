@@ -247,9 +247,13 @@ func desiredUnchangedSinceLastApply(cache *LastUpdateCache, key string, observed
 // AlreadyExists error while the old child exists. The function returns nil
 // for AlreadyExists. It also returns nil if the create passes, because then
 // the old child does not exist. It returns an error for all other results.
+//
+// The request uses the same field manager as the create request of ssaCreate
+// (see ssaCreateFieldManager). Admission can examine the field manager. Then
+// the dry run gets the same result as the real create.
 func ssaCreateDryRun(ctx context.Context, client *dynamicclientset.ResourceClient, fieldManager string, desired *unstructured.Unstructured) error {
 	_, err := client.Namespace(desired.GetNamespace()).Create(ctx, desired, metav1.CreateOptions{
-		FieldManager: fieldManager,
+		FieldManager: ssaCreateFieldManager(fieldManager),
 		DryRun:       []string{metav1.DryRunAll},
 	})
 	switch {

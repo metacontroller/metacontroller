@@ -52,6 +52,28 @@ import (
 // New returns a new controller manager and a function which can be used
 // to release resources after the manager is stopped.
 func New(ctx context.Context, configuration options.Configuration) (controllerruntime.Manager, error) {
+	// Validate the apply options first. If an option is invalid, New does
+	// not contact the API server and does not start the event broadcaster.
+	var strategy common.ApplyStrategy
+	switch configuration.ApplyStrategy {
+	case "":
+		fallthrough
+	case "dynamic-apply": // default
+		strategy = common.ApplyStrategyDynamicApply
+	case "server-side-apply":
+		strategy = common.ApplyStrategyServerSideApply
+	default:
+		return nil, fmt.Errorf("unknown apply strategy: %s", configuration.ApplyStrategy)
+	}
+
+	applyOptions := &common.ApplyOptions{
+		FieldManager: configuration.SsaFieldManager,
+		Strategy:     strategy,
+	}
+	if err := applyOptions.Validate(); err != nil {
+		return nil, fmt.Errorf("invalid apply options: %w", err)
+	}
+
 	// Create informer factory for metacontroller API objects.
 	mcClient, err := mcclientset.NewForConfig(configuration.RestConfig)
 	if err != nil {
@@ -123,23 +145,6 @@ func New(ctx context.Context, configuration options.Configuration) (controllerru
 	// In this way we can take advantage of the underlying caching
 	// mechanism for reads instead of hitting the API directly.
 	controllerContext.K8sClient = mgr.GetClient()
-
-	var strategy common.ApplyStrategy
-	switch configuration.ApplyStrategy {
-	case "":
-		fallthrough
-	case "dynamic-apply": // default
-		strategy = common.ApplyStrategyDynamicApply
-	case "server-side-apply":
-		strategy = common.ApplyStrategyServerSideApply
-	default:
-		return nil, fmt.Errorf("unknown apply strategy: %s", configuration.ApplyStrategy)
-	}
-
-	applyOptions := &common.ApplyOptions{
-		FieldManager: configuration.SsaFieldManager,
-		Strategy:     strategy,
-	}
 
 	compositeReconciler := composite.NewMetacontroller(ctx, *controllerContext, mcClient, configuration.Workers, applyOptions)
 	compositeCtrl, err := controller.New("composite-metacontroller", mgr, controller.Options{

@@ -37,6 +37,10 @@ type lastUpdate struct {
 	// applied after a sync that does not apply. Examples are a dry run that
 	// the API server rejected, and the OnDelete method. The recreate
 	// rule of issue 1376 uses this field. See desiredUnchangedSinceLastApply.
+	// Another client can change a new child before Metacontroller moves the
+	// managed fields of the create (see ssaCreate). Then the entry has
+	// applied, but not liveMatch. It has noMatchGeneration, so it does not
+	// match a child.
 	applied bool
 	// liveMatch is true if the live child matched the desired child of hash
 	// at resourcegeneration (or at resourceversion if the generation is 0).
