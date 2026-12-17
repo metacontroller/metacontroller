@@ -162,6 +162,7 @@
 <li><a href="#server-side-apply">Server-Side Apply</a>
 <ul>
 <li><a href="#how-metacontroller-uses-server-side-apply">How Metacontroller Uses Server-Side Apply</a></li>
+<li><a href="#create-of-a-child-with-server-side-apply">Create of a Child with Server-Side Apply</a></li>
 <li><a href="#recreate-update-methods-with-server-side-apply">Recreate Update Methods with Server-Side Apply</a></li>
 <li><a href="#example-of-server-side-apply">Example of Server-Side Apply</a></li>
 <li><a href="#comparison-dynamic-apply-vs-server-side-apply">Comparison: Dynamic Apply vs. Server-Side Apply</a></li>
@@ -414,6 +415,53 @@ scalar values were field names in an object.</li>
 <li>Allow multiple controllers to modify different fields of the same resource without conflicts.</li>
 <li>Automatically merge updates to associative lists like <code>containers</code>, <code>volumes</code>, and <code>ports</code> without deleting unexpected changes.</li>
 </ul>
+<h3 id="create-of-a-child-with-server-side-apply"><a class="header" href="#create-of-a-child-with-server-side-apply">Create of a Child with Server-Side Apply</a></h3>
+<p>Sometimes Metacontroller does not see a desired child. Then it sends a create
+request. It does not send a forced server-side apply patch, because such a
+patch can change an object that already exists.</p>
+<p>Sometimes an object with the name of the desired child already exists, and
+the parent does not own it. Then the create request gets an AlreadyExists
+error. Metacontroller does not change this object, and it does not add an
+owner reference. Dynamic apply works the same way. Issue
+<a href="https://github.com/metacontroller/metacontroller/issues/1383">#1383</a> gives
+more information.</p>
+<p>Metacontroller does not try the create again when the other object is
+deleted. The next sync of the parent creates the child. A sync occurs when
+the parent changes. It also occurs after the resync period
+(<code>resyncPeriodSeconds</code>), after the delay in <code>resyncAfterSeconds</code> of the hook
+response, and at the cache flush interval (<code>--cache-flush-interval</code>). Some of
+these events can be off. With <code>ignoreStatusChanges</code> on the parent resource, a
+change of only the status of the parent does not start a sync. With
+<code>--cache-flush-interval=0</code>, <code>resyncPeriodSeconds</code> has no effect. It also has
+no effect if it is not shorter than <code>--cache-flush-interval</code>. Issue
+<a href="https://github.com/metacontroller/metacontroller/issues/1403">#1403</a> tracks
+a retry after AlreadyExists.</p>
+<p>Each desired child must have a <code>metadata.name</code>. Server-side apply does not
+support <code>metadata.generateName</code>. Metacontroller returns an error for a desired
+child without a name.</p>
+<p>The create request uses the field manager of server-side apply with the
+suffix <code>-create</code>. The default is <code>metacontroller-create</code>. Do not use this name
+in other clients. The API server accepts a field manager name of 128 bytes or
+less. Thus the server-side apply field manager must have 121 bytes or less.
+Otherwise Metacontroller does not start.</p>
+<p>After the create, Metacontroller sends a JSON patch. The patch moves the
+fields of the create to the <code>Apply</code> entry of Metacontroller in
+<code>managedFields</code>. Then a later server-side apply can remove a field that the
+hook no longer returns. The fields of the create can also contain default
+values that the API server set. Metacontroller then owns these fields. A
+later server-side apply that changes the child can remove them, and the API
+server sets the default values again.</p>
+<p>If the JSON patch fails, the next sync tries it again. Until the patch
+succeeds, a field that the hook removes stays on the child. With the
+<code>OnDelete</code> method, Metacontroller does not change the child, so it does not
+send the patch.</p>
+<p>The create of a child needs these verbs on the child resource:</p>
+<ul>
+<li><code>create</code> for the create request.</li>
+<li><code>patch</code> for the JSON patch and for server-side apply.</li>
+<li><code>get</code> to read the child again after a Conflict error.</li>
+<li><code>update</code> to adopt an orphan. Only a CompositeController adopts orphans.</li>
+</ul>
 <h3 id="recreate-update-methods-with-server-side-apply"><a class="header" href="#recreate-update-methods-with-server-side-apply">Recreate Update Methods with Server-Side Apply</a></h3>
 <p>With the <code>Recreate</code> and <code>RollingRecreate</code> update methods, Metacontroller does
 these steps for each child that exists:</p>
@@ -439,7 +487,11 @@ child. The delete request has two preconditions: the UID and the
 <li>On the next sync, Metacontroller calls the hook again and creates the
 child from the new desired child. Usually the hook returns the same desired
 child. If the hook returns a different child, no dry-run examined it before
-the delete.</li>
+the delete. Sometimes another client creates an object with the same name
+after the delete. If this object is a matching orphan, a
+CompositeController adopts it as usual. Otherwise
+the create gets an AlreadyExists error, and Metacontroller does not change
+this object.</li>
 </ol>
 <p>The in-place apply of step 2 is a server-side apply request. It also
 contains the <code>resourceVersion</code> of the observed child. Usually it changes only
