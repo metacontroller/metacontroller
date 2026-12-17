@@ -280,6 +280,61 @@ When enabled, Metacontroller will:
 - Allow multiple controllers to modify different fields of the same resource without conflicts.
 - Automatically merge updates to associative lists like `containers`, `volumes`, and `ports` without deleting unexpected changes.
 
+### Create of a Child with Server-Side Apply
+
+Sometimes Metacontroller does not see a desired child. Then it sends a create
+request. It does not send a forced server-side apply patch, because such a
+patch can change an object that already exists.
+
+Sometimes an object with the name of the desired child already exists, and
+the parent does not own it. Then the create request gets an AlreadyExists
+error. Metacontroller does not change this object, and it does not add an
+owner reference. Dynamic apply works the same way. Issue
+[#1383](https://github.com/metacontroller/metacontroller/issues/1383) gives
+more information.
+
+Metacontroller does not try the create again when the other object is
+deleted. The next sync of the parent creates the child. A sync occurs when
+the parent changes. It also occurs after the resync period
+(`resyncPeriodSeconds`), after the delay in `resyncAfterSeconds` of the hook
+response, and at the cache flush interval (`--cache-flush-interval`). Some of
+these events can be off. With `ignoreStatusChanges` on the parent resource, a
+change of only the status of the parent does not start a sync. With
+`--cache-flush-interval=0`, `resyncPeriodSeconds` has no effect. It also has
+no effect if it is not shorter than `--cache-flush-interval`. Issue
+[#1403](https://github.com/metacontroller/metacontroller/issues/1403) tracks
+a retry after AlreadyExists.
+
+Each desired child must have a `metadata.name`. Server-side apply does not
+support `metadata.generateName`. Metacontroller returns an error for a desired
+child without a name.
+
+The create request uses the field manager of server-side apply with the
+suffix `-create`. The default is `metacontroller-create`. Do not use this name
+in other clients. The API server accepts a field manager name of 128 bytes or
+less. Thus the server-side apply field manager must have 121 bytes or less.
+Otherwise Metacontroller does not start.
+
+After the create, Metacontroller sends a JSON patch. The patch moves the
+fields of the create to the `Apply` entry of Metacontroller in
+`managedFields`. Then a later server-side apply can remove a field that the
+hook no longer returns. The fields of the create can also contain default
+values that the API server set. Metacontroller then owns these fields. A
+later server-side apply that changes the child can remove them, and the API
+server sets the default values again.
+
+If the JSON patch fails, the next sync tries it again. Until the patch
+succeeds, a field that the hook removes stays on the child. With the
+`OnDelete` method, Metacontroller does not change the child, so it does not
+send the patch.
+
+The create of a child needs these verbs on the child resource:
+
+- `create` for the create request.
+- `patch` for the JSON patch and for server-side apply.
+- `get` to read the child again after a Conflict error.
+- `update` to adopt an orphan. Only a CompositeController adopts orphans.
+
 ### Recreate Update Methods with Server-Side Apply
 
 With the `Recreate` and `RollingRecreate` update methods, Metacontroller does
@@ -306,7 +361,11 @@ these steps for each child that exists:
 5. On the next sync, Metacontroller calls the hook again and creates the
    child from the new desired child. Usually the hook returns the same desired
    child. If the hook returns a different child, no dry-run examined it before
-   the delete.
+   the delete. Sometimes another client creates an object with the same name
+   after the delete. If this object is a matching orphan, a
+   CompositeController adopts it as usual. Otherwise
+   the create gets an AlreadyExists error, and Metacontroller does not change
+   this object.
 
 The in-place apply of step 2 is a server-side apply request. It also
 contains the `resourceVersion` of the observed child. Usually it changes only

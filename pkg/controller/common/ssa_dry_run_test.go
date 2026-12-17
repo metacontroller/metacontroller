@@ -47,16 +47,23 @@ var ssaTestOptions = &ApplyOptions{
 
 // ssaTestFixture has a fake client. The fake client answers each patch
 // request with the result of patchResult, and counts the requests. It answers
-// each create request with createErr, and keeps the request. It answers each
-// delete request with deleteErr, and keeps the delete options.
+// each create request with createErr, and keeps the request. If createErr is
+// nil and the request is not a dry run, the answer is the result of
+// createResult. If createResult is not set, the answer is the result of
+// newCreatedByApply. It answers each get request with the result of
+// getResult, if it is set. It answers each delete request with deleteErr, and
+// keeps the delete options.
 type ssaTestFixture struct {
 	client        *dynamicclientset.ResourceClient
 	patchCount    int
 	dryRunCount   int
 	lastPatch     []byte
+	patchTypes    []types.PatchType
 	createCount   int
 	lastCreate    clientgotesting.CreateActionImpl
 	createErr     error
+	createResult  func(*unstructured.Unstructured) *unstructured.Unstructured
+	getResult     func() (*unstructured.Unstructured, error)
 	deleted       bool
 	deleteOptions metav1.DeleteOptions
 	deleteErr     error
@@ -72,6 +79,7 @@ func newSSATestFixture(t *testing.T) *ssaTestFixture {
 		f.patchCount++
 		if patch, ok := action.(clientgotesting.PatchActionImpl); ok {
 			f.lastPatch = patch.GetPatch()
+			f.patchTypes = append(f.patchTypes, patch.GetPatchType())
 			if len(patch.PatchOptions.DryRun) > 0 {
 				f.dryRunCount++
 			}
@@ -83,8 +91,22 @@ func newSSATestFixture(t *testing.T) *ssaTestFixture {
 		f.createCount++
 		if createAction, ok := action.(clientgotesting.CreateActionImpl); ok {
 			f.lastCreate = createAction
+			if f.createErr == nil && len(createAction.CreateOptions.DryRun) == 0 {
+				obj := createAction.GetObject().(*unstructured.Unstructured)
+				if f.createResult != nil {
+					return true, f.createResult(obj), nil
+				}
+				return true, newCreatedByApply(obj), nil
+			}
 		}
 		return true, nil, f.createErr
+	})
+	simpleDynClient.PrependReactor("get", "*", func(action clientgotesting.Action) (bool, runtime.Object, error) {
+		if f.getResult == nil {
+			return false, nil, nil
+		}
+		result, err := f.getResult()
+		return true, result, err
 	})
 	simpleDynClient.PrependReactor("delete", "*", func(action clientgotesting.Action) (bool, runtime.Object, error) {
 		f.deleted = true
@@ -137,6 +159,17 @@ func withOwnedFields(obj *unstructured.Unstructured, fieldsV1 string) *unstructu
 		FieldsV1:  metav1.NewFieldsV1(fieldsV1),
 	}})
 	return obj
+}
+
+// newCreatedByApply returns obj with generation 1 and an Apply entry in the
+// managed fields. ssaTakeAppliedOwnership sends no patch for such an object.
+func newCreatedByApply(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	created := obj.DeepCopy()
+	created.SetUID(types.UID(obj.GetName() + "-uid"))
+	created.SetGeneration(1)
+	created.SetResourceVersion("10")
+	created.SetManagedFields([]metav1.ManagedFieldsEntry{{Manager: "metacontroller", Operation: metav1.ManagedFieldsOperationApply}})
+	return created
 }
 
 func newAlreadyExists(name string) error {
@@ -381,8 +414,8 @@ func TestServerSideApply_whenRecreate_sendsCreateDryRunWithoutResourceVersion(t 
 	if len(f.lastCreate.CreateOptions.DryRun) != 1 || f.lastCreate.CreateOptions.DryRun[0] != metav1.DryRunAll {
 		t.Errorf("expected DryRun=[%s] in the create request, got %v", metav1.DryRunAll, f.lastCreate.CreateOptions.DryRun)
 	}
-	if f.lastCreate.CreateOptions.FieldManager != ssaTestOptions.FieldManager {
-		t.Errorf("expected field manager %q in the create request, got %q", ssaTestOptions.FieldManager, f.lastCreate.CreateOptions.FieldManager)
+	if want := ssaCreateFieldManager(ssaTestOptions.FieldManager); f.lastCreate.CreateOptions.FieldManager != want {
+		t.Errorf("expected the create field manager %q in the create dry-run request, got %q", want, f.lastCreate.CreateOptions.FieldManager)
 	}
 	sent, ok := f.lastCreate.GetObject().(*unstructured.Unstructured)
 	if !ok {
@@ -898,6 +931,7 @@ func TestServerSideApply_whenOwnedFieldTakenOver_appliesAgain(t *testing.T) {
 		FieldsV1:  metav1.NewFieldsV1(ownedFields),
 	}})
 	f.patchResult = func() (*unstructured.Unstructured, error) { return applied.DeepCopy(), nil }
+	f.createResult = func(*unstructured.Unstructured) *unstructured.Unstructured { return applied.DeepCopy() }
 	cleanupCacheEntry(t, f.client, desired)
 	applier, err := NewApplier(f.client, ssaTestOptions)
 	if err != nil {
@@ -916,11 +950,11 @@ func TestServerSideApply_whenOwnedFieldTakenOver_appliesAgain(t *testing.T) {
 	}
 
 	apply(nil)
-	if f.patchCount != 1 {
-		t.Fatalf("expected 1 apply patch for the create, got %d", f.patchCount)
+	if f.createCount != 1 || f.patchCount != 0 {
+		t.Fatalf("expected 1 create request and no patch for the create, got %d creates and %d patches", f.createCount, f.patchCount)
 	}
 	apply(applied.DeepCopy())
-	if f.patchCount != 1 {
+	if f.patchCount != 0 {
 		t.Fatalf("expected no apply patch for an unchanged child, got %d patches", f.patchCount)
 	}
 
@@ -941,7 +975,7 @@ func TestServerSideApply_whenOwnedFieldTakenOver_appliesAgain(t *testing.T) {
 	})
 	apply(changed)
 
-	if f.patchCount != 2 {
+	if f.patchCount != 1 {
 		t.Errorf("expected an apply patch after another client took over an owned field, got %d patches", f.patchCount)
 	}
 }

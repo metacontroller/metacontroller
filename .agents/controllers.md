@@ -28,6 +28,7 @@ Each kind has the same shape:
 | Decorator sync loop | `decorator/controller.go` | near-duplicate of the composite loop |
 | Decorator object matching | `decorator/selector.go` | `decoratorSelector.Matches` |
 | Child create, update, apply | `common/manage_children.go` | `ManageChildren`, `ChildUpdateStrategy`, `Applier`; the two appliers are `ServerSideApply` and `DynamicApply` |
+| Server-side apply create of a child | `common/ssa_create.go` | `createChild` sends a create request, not a forced apply (issue 1383); `ssaTakeAppliedOwnership` moves the managed fields of the create to the `Apply` entry |
 | Last update cache | `common/last_update_cache.go`, `common/owned_fields_hash.go` | `LastUpdateCache` and `cacheEntryMatches` decide if a child needs no new apply; `ownedFieldsHash` finds a change by another client of a field that Metacontroller applied |
 | Controller wiring | `common/common.go` | `ControllerContext`, `NewControllerContext`, `ParseAPIVersion` |
 | Related objects (customize hook) | `common/customize/manager.go` | `GetRelatedObjects`; returns `ErrRelatedInformerNotSynced` while informers start |
