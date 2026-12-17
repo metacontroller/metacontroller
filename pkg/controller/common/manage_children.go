@@ -267,12 +267,12 @@ func deleteChildren(ctx context.Context, client *dynamicclientset.ResourceClient
 				// Skip objects that are pending deletion, unless the grace period is shorter.
 				continue
 			}
-			logging.Logger.Info("Deleting child", "parent", parent, "child", obj, "gracePeriodSeconds", gracePeriodSeconds, "shortenDelete", obj.GetDeletionTimestamp() != nil)
+			logging.Logger.Info("Deleting child", "parent", describeObject(parent), "child", describeObject(obj), "gracePeriodSeconds", gracePeriodSeconds, "shortenDelete", obj.GetDeletionTimestamp() != nil)
 			err := client.Namespace(obj.GetNamespace()).Delete(ctx, obj.GetName(), options)
 			if err != nil {
 				if apierrors.IsNotFound(err) {
 					// Swallow the error since there's no point retrying if the child is gone.
-					logging.Logger.Info("Failed to delete child, child object has been deleted", "parent", parent, "child", obj)
+					logging.Logger.Info("Failed to delete child, child object has been deleted", "parent", describeObject(parent), "child", describeObject(obj))
 				} else {
 					errs = append(errs, fmt.Errorf("can't delete %v: %w", describeObject(obj), err))
 				}
@@ -367,7 +367,7 @@ func updateChildren(ctx context.Context, client *dynamicclientset.ResourceClient
 func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	if op.observed != nil && op.observed.GetDeletionTimestamp() != nil {
 		// in case the observed object is pending deletion we should simply wait for it to be deleted
-		logging.Logger.Info("Not updating", "parent", op.parent, "child", op.desired, "reason", "Pending deletion of child object")
+		logging.Logger.Info("Not updating", "parent", describeObject(op.parent), "child", describeObject(op.desired), "reason", "Pending deletion of child object")
 		return nil
 	}
 
@@ -405,7 +405,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 
 	if op.observed != nil {
 		if op.observed.GetDeletionTimestamp() != nil {
-			logging.Logger.Info("Not updating", "parent", op.parent, "child", op.desired, "reason", "Pending deletion of child object")
+			logging.Logger.Info("Not updating", "parent", describeObject(op.parent), "child", describeObject(op.desired), "reason", "Pending deletion of child object")
 			return nil
 		}
 
@@ -470,7 +470,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 					// not own the fields of the other field managers. Thus
 					// the cache entry does not find a later change of such a
 					// field.
-					logging.Logger.Error(err, "Server-side apply in place was rejected by admission, keeping the child without taking ownership of its fields", "parent", op.parent, "child", op.desired)
+					logging.Logger.Error(err, "Server-side apply in place was rejected by admission, keeping the child without taking ownership of its fields", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 					storeState(op.observed)
 				default:
 					return err
@@ -505,9 +505,9 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 				if err != nil {
 					if apierrors.IsNotFound(err) {
 						// Swallow the error since there's no point retrying if the child is gone.
-						logging.Logger.Info("Failed to remove last applied annotation, child object has been deleted", "parent", op.parent, "child", op.desired)
+						logging.Logger.Info("Failed to remove last applied annotation, child object has been deleted", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 					} else {
-						logging.Logger.Error(err, "Failed to remove last applied annotation from observed object", "parent", op.parent, "child", op.desired)
+						logging.Logger.Error(err, "Failed to remove last applied annotation from observed object", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 						return err
 					}
 					return nil
@@ -537,9 +537,9 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		switch {
 		case apierrors.IsConflict(err):
 			// it is possible that the object was modified after this sync was started, ignore conflict since we will reconcile again
-			logging.Logger.Info("Failed to apply server-side apply due to outdated resourceVersion", "parent", op.parent, "child", op.desired)
+			logging.Logger.Info("Failed to apply server-side apply due to outdated resourceVersion", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 		default:
-			logging.Logger.Error(err, "Failed to apply server-side apply", "parent", op.parent, "child", op.desired)
+			logging.Logger.Error(err, "Failed to apply server-side apply", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 			return err
 		}
 		return nil
@@ -556,7 +556,7 @@ func (h *baseApply) claimOwnership(op *ApplyOperation) {
 
 func (h *baseApply) childUpdateRecreate(ctx context.Context, op *ApplyOperation) error {
 	// Delete the object (now) and recreate it (on the next sync).
-	logging.Logger.Info("Deleting for update", "parent", op.parent, "child", op.desired, "reason", "Recreate update strategy selected")
+	logging.Logger.Info("Deleting for update", "parent", describeObject(op.parent), "child", describeObject(op.desired), "reason", "Recreate update strategy selected")
 	err := h.client.Namespace(op.desired.GetNamespace()).Delete(
 		ctx,
 		op.desired.GetName(),
@@ -565,7 +565,7 @@ func (h *baseApply) childUpdateRecreate(ctx context.Context, op *ApplyOperation)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// Swallow the error since there's no point retrying if the child is gone.
-			logging.Logger.Info("Failed to delete child, child object has been deleted", "parent", op.parent, "child", op.desired)
+			logging.Logger.Info("Failed to delete child, child object has been deleted", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 			return nil
 		} else {
 			return err
@@ -578,7 +578,7 @@ func (h *baseApply) childUpdateRecreate(ctx context.Context, op *ApplyOperation)
 func (h *baseApply) childUpdateOnDelete(ctx context.Context, op *ApplyOperation) error {
 	// This means we don't try to update anything unless it gets deleted
 	// by someone else (we won't delete it ourselves).
-	logging.Logger.V(5).Info("Not updating", "parent", op.parent, "child", op.desired, "reason", "OnDelete update strategy selected")
+	logging.Logger.V(5).Info("Not updating", "parent", describeObject(op.parent), "child", describeObject(op.desired), "reason", "OnDelete update strategy selected")
 	return nil
 }
 
@@ -608,7 +608,7 @@ func (h *DynamicApply) Apply(ctx context.Context, op *ApplyOperation) error {
 
 		// Leave it alone if it's pending deletion.
 		if op.observed.GetDeletionTimestamp() != nil {
-			logging.Logger.Info("Not updating", "parent", op.parent, "child", op.desired, "reason", "Pending deletion of child object")
+			logging.Logger.Info("Not updating", "parent", describeObject(op.parent), "child", describeObject(op.desired), "reason", "Pending deletion of child object")
 			return nil
 		}
 
@@ -620,15 +620,15 @@ func (h *DynamicApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			return h.childUpdateRecreate(ctx, op)
 		case v1alpha1.ChildUpdateInPlace, v1alpha1.ChildUpdateRollingInPlace:
 			// Update the object in-place.
-			logging.Logger.Info("Updating", "parent", op.parent, "child", op.desired, "reason", "InPlace update strategy selected")
+			logging.Logger.Info("Updating", "parent", describeObject(op.parent), "child", describeObject(op.desired), "reason", "InPlace update strategy selected")
 			if _, err := h.client.Namespace(op.desired.GetNamespace()).Update(ctx, newObj, metav1.UpdateOptions{}); err != nil {
 				switch {
 				case apierrors.IsNotFound(err):
 					// Swallow the error since there's no point retrying if the child is gone.
-					logging.Logger.Info("Failed to update child, child object has been deleted", "parent", op.parent, "child", op.desired)
+					logging.Logger.Info("Failed to update child, child object has been deleted", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 				case apierrors.IsConflict(err):
 					// it is possible that the object was modified after this sync was started, ignore conflict since we will reconcile again
-					logging.Logger.Info("Failed to update child due to outdated resourceVersion", "parent", op.parent, "child", op.desired)
+					logging.Logger.Info("Failed to update child due to outdated resourceVersion", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 				default:
 					return err
 				}
@@ -640,7 +640,7 @@ func (h *DynamicApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	}
 
 	// Create
-	logging.Logger.Info("Creating", "parent", op.parent, "child", op.desired)
+	logging.Logger.Info("Creating", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 
 	// The controller should return a partial object containing only the
 	// fields it cares about. We save this partial object so we can do
@@ -656,7 +656,7 @@ func (h *DynamicApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	if _, err := h.client.Namespace(op.desired.GetNamespace()).Create(ctx, op.desired, metav1.CreateOptions{}); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			// Swallow the error since there's no point retrying if the child already exists
-			logging.Logger.Info("Failed to create child, child object already exists", "parent", op.parent, "child", op.desired)
+			logging.Logger.Info("Failed to create child, child object already exists", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 		} else {
 			return err
 		}
