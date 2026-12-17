@@ -335,6 +335,28 @@ The create of a child needs these verbs on the child resource:
 - `get` to read the child again after a Conflict error.
 - `update` to adopt an orphan. Only a CompositeController adopts orphans.
 
+### Update of an Observed Child with Server-Side Apply
+
+The informer can show an old child. Another client can delete this child.
+Then this client can create a different object with the same name.
+Metacontroller must not change this different object.
+
+Each server-side apply patch to an observed child contains the UID of the
+observed child. The dry-run and apply requests of the Recreate methods also
+contain the UID. The JSON patch that removes the last-applied annotation of
+dynamic apply tests the UID first.
+
+The API server does these checks:
+
+- If the object with this name has a different UID, the API server rejects
+  the patch with an `Invalid` error.
+- If no object has this name, the API server rejects the server-side apply
+  patch with a `Conflict` error. The patch does not create the deleted child
+  again.
+
+A later sync sees the current objects. A status change of the child does not
+change the UID. Thus the patch works after a status change.
+
 ### Recreate Update Methods with Server-Side Apply
 
 With the `Recreate` and `RollingRecreate` update methods, Metacontroller does

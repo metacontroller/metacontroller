@@ -72,13 +72,16 @@ func ssaDryRunMatches(ctx context.Context, client *dynamicclientset.ResourceClie
 }
 
 // ssaApplyWithPrecondition sends desired as a forced server-side apply request
-// with the resourceVersion of observed. The API server uses the
-// resourceVersion as a precondition. If the object changed after we read it,
-// the API server returns a Conflict error. Set dryRun to []string{"All"} for a
-// dry-run request, or to nil for a real request.
+// with the resourceVersion and the UID of observed. The API server uses them
+// as preconditions. If the object changed after we read it, the API server
+// returns a Conflict error. Without the UID, the API server creates a deleted
+// object again, because it ignores the resourceVersion for a create. See
+// ssaApplyPatchForObserved. Set dryRun to []string{"All"} for a dry-run
+// request, or to nil for a real request.
 func ssaApplyWithPrecondition(ctx context.Context, client *dynamicclientset.ResourceClient, fieldManager string, observed, desired *unstructured.Unstructured, dryRun []string) (*unstructured.Unstructured, error) {
 	withPrecondition := desired.DeepCopy()
 	withPrecondition.SetResourceVersion(observed.GetResourceVersion())
+	withPrecondition.SetUID(observed.GetUID())
 	data, err := json.Marshal(withPrecondition)
 	if err != nil {
 		return nil, err
