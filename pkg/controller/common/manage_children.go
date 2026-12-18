@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"metacontroller/pkg/controller/common/api"
 	"metacontroller/pkg/logging"
-	"strings"
 
 	"k8s.io/utils/ptr"
 
@@ -377,10 +376,9 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 
 	h.claimOwnership(op)
 
-	var data []byte
 	var desiredHash uint64
 	var err error
-	op.desired, data, desiredHash, err = ssaApplyData(op.desired)
+	op.desired, _, desiredHash, err = ssaApplyData(op.desired)
 	if err != nil {
 		return err
 	}
@@ -499,9 +497,11 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			if hasLastApplied {
 				// if observed object has has last applied annotation we need to remove it
 				// from the remote object to avoid conflicts
-				annotationNameForJsonPatch := strings.ReplaceAll(strings.ReplaceAll(dynamicapply.LastAppliedAnnotation, "~", "~0"), "/", "~1")
-				patch := fmt.Sprintf(`[{"op": "remove", "path": "/metadata/annotations/%s"}]`, annotationNameForJsonPatch)
-				_, err := h.client.Namespace(op.desired.GetNamespace()).Patch(ctx, op.desired.GetName(), types.JSONPatchType, []byte(patch), metav1.PatchOptions{})
+				patch, err := removeLastAppliedPatch(op.observed.GetUID())
+				if err != nil {
+					return err
+				}
+				_, err = h.client.Namespace(op.desired.GetNamespace()).Patch(ctx, op.desired.GetName(), types.JSONPatchType, patch, metav1.PatchOptions{})
 				if err != nil {
 					if apierrors.IsNotFound(err) {
 						// Swallow the error since there's no point retrying if the child is gone.
@@ -528,6 +528,10 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	}
 
 	// update the object using server-side apply
+	data, err := ssaApplyPatchForObserved(op.desired, op.observed)
+	if err != nil {
+		return err
+	}
 	patched, err := h.client.Namespace(op.desired.GetNamespace()).Patch(ctx, op.desired.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
 		FieldManager: h.ssaOptions.FieldManager,
 		Force:        ptr.To(true),
@@ -536,8 +540,10 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	if err != nil {
 		switch {
 		case apierrors.IsConflict(err):
-			// it is possible that the object was modified after this sync was started, ignore conflict since we will reconcile again
-			logging.Logger.Info("Failed to apply server-side apply due to outdated resourceVersion", "parent", describeObject(op.parent), "child", describeObject(op.desired))
+			// The patch to an observed child contains its UID. The API
+			// server returns Conflict if no object has this name. The delete
+			// event of the child starts the next sync.
+			logging.Logger.Info("Failed to apply server-side apply, the observed child was deleted or changed", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 		default:
 			logging.Logger.Error(err, "Failed to apply server-side apply", "parent", describeObject(op.parent), "child", describeObject(op.desired))
 			return err

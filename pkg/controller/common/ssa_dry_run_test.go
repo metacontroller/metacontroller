@@ -58,6 +58,7 @@ type ssaTestFixture struct {
 	patchCount    int
 	dryRunCount   int
 	lastPatch     []byte
+	patches       [][]byte
 	patchTypes    []types.PatchType
 	createCount   int
 	lastCreate    clientgotesting.CreateActionImpl
@@ -79,6 +80,7 @@ func newSSATestFixture(t *testing.T) *ssaTestFixture {
 		f.patchCount++
 		if patch, ok := action.(clientgotesting.PatchActionImpl); ok {
 			f.lastPatch = patch.GetPatch()
+			f.patches = append(f.patches, patch.GetPatch())
 			f.patchTypes = append(f.patchTypes, patch.GetPatchType())
 			if len(patch.PatchOptions.DryRun) > 0 {
 				f.dryRunCount++
@@ -288,7 +290,7 @@ func TestSSADryRunMatches_whenNotEqual_returnsNoOwnershipChange(t *testing.T) {
 	}
 }
 
-func TestSSADryRunMatches_whenCalled_sendsResourceVersionAsPrecondition(t *testing.T) {
+func TestSSADryRunMatches_whenCalled_sendsResourceVersionAndUIDAsPrecondition(t *testing.T) {
 	f := newSSATestFixture(t)
 	parent := newTestParent()
 	desired := newDesiredChild("child-precondition", "value")
@@ -306,7 +308,10 @@ func TestSSADryRunMatches_whenCalled_sendsResourceVersionAsPrecondition(t *testi
 	if sent.GetResourceVersion() != observed.GetResourceVersion() {
 		t.Errorf("expected resourceVersion %q in the dry-run request, got %q", observed.GetResourceVersion(), sent.GetResourceVersion())
 	}
-	if desired.GetResourceVersion() != "" {
+	if sent.GetUID() != observed.GetUID() {
+		t.Errorf("expected UID %q in the dry-run request, got %q", observed.GetUID(), sent.GetUID())
+	}
+	if desired.GetResourceVersion() != "" || desired.GetUID() != "" {
 		t.Error("expected no change to the desired object")
 	}
 }
