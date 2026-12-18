@@ -1,3 +1,11 @@
+## [4.22.8](https://github.com/metacontroller/metacontroller/compare/v4.22.7...v4.22.8) (2026-12-18)
+
+### Bug Fixes
+
+* **logging:** log only the kind, namespace, and name of parents and children ([#1416](https://github.com/metacontroller/metacontroller/issues/1416)) ([c21bf7c](https://github.com/metacontroller/metacontroller/commit/c21bf7cf207d69fffc56421ba245dca553d25071)) — @grzesuav
+* **ssa:** [#1383](https://github.com/metacontroller/metacontroller/issues/1383) - create unobserved children with a create request ([#1401](https://github.com/metacontroller/metacontroller/issues/1401)) ([0102a00](https://github.com/metacontroller/metacontroller/commit/0102a00aa3672977503ceaed248530fcd0b76c97)) — @grzesuav
+* **ssa:** use the UID of the observed child as a precondition ([#1415](https://github.com/metacontroller/metacontroller/issues/1415)) ([e4d4e9d](https://github.com/metacontroller/metacontroller/commit/e4d4e9d74fab93cf128410711d1c72b325d949a1)) — @grzesuav
+
 ## [4.22.7](https://github.com/metacontroller/metacontroller/compare/v4.22.6...v4.22.7) (2026-12-13)
 
 
