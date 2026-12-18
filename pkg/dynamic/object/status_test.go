@@ -213,3 +213,13 @@ func TestSetConditionSince_whenStoredHasNoCondition_comparesWithHookCondition(t 
 		assert.Equal(t, tt.want, status["conditions"].([]interface{})[0].(map[string]interface{})["lastTransitionTime"], "hook status %s", tt.hookStatus)
 	}
 }
+
+// A nil status has no place for the condition. The function must return an
+// error. It must not panic.
+func TestSetConditionSince_whenStatusIsNil_returnsError(t *testing.T) {
+	var status map[string]interface{}
+
+	err := SetConditionSince(status, nil, &StatusCondition{Type: "Updated", Status: "True"})
+
+	require.Error(t, err)
+}

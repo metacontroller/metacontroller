@@ -17,6 +17,7 @@ limitations under the License.
 package object
 
 import (
+	"fmt"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -95,6 +96,11 @@ func SetCondition(status map[string]interface{}, condition *StatusCondition) err
 // condition. Then a sync that does not change the status does not change the
 // object.
 func SetConditionSince(status, stored map[string]interface{}, condition *StatusCondition) error {
+	// A nil map has no place for the condition, and a write to it panics.
+	// The caller must give an empty map for an empty status.
+	if status == nil {
+		return fmt.Errorf("can't set condition %v: status is nil", condition.Type)
+	}
 	conditions, found, err := unstructured.NestedSlice(status, "conditions")
 	if err != nil {
 		return err

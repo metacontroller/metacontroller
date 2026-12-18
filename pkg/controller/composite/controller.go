@@ -25,6 +25,7 @@ import (
 
 	"metacontroller/pkg/controller/common/api"
 	commonv2 "metacontroller/pkg/controller/common/api/v2"
+	compositev1 "metacontroller/pkg/controller/composite/api/v1"
 	"metacontroller/pkg/hooks"
 	"metacontroller/pkg/logging"
 
@@ -716,7 +717,7 @@ func (pc *parentController) syncParentObject(ctx context.Context, parent *unstru
 
 	// Update parent status.
 	// We'll want to make sure this happens after manageChildren once we support observedGeneration.
-	if _, err := pc.updateParentStatus(ctx, parent, syncResult.Status); err != nil {
+	if _, err := pc.updateParentStatus(ctx, parent, syncResult.Status, syncResult.UpdatedCondition); err != nil {
 		if apierrors.IsNotFound(err) {
 			// Swallow the error since there's no point retrying if the parent is gone.
 			pc.logger.V(4).Info("Parent object has been deleted", "parent_kind", pc.parentResource.Kind, "object", klog.KRef(parent.GetNamespace(), parent.GetName()))
@@ -866,7 +867,7 @@ func (pc *parentController) claimChildren(ctx context.Context, parent *unstructu
 	return childMap, nil
 }
 
-func (pc *parentController) updateParentStatus(ctx context.Context, parent *unstructured.Unstructured, status map[string]interface{}) (*unstructured.Unstructured, error) {
+func (pc *parentController) updateParentStatus(ctx context.Context, parent *unstructured.Unstructured, status map[string]interface{}, updated *compositev1.RolloutCondition) (*unstructured.Unstructured, error) {
 	// Inject ObservedGeneration before comparing with old status,
 	// so we're comparing against the final form we desire.
 	if status == nil {
@@ -878,12 +879,13 @@ func (pc *parentController) updateParentStatus(ctx context.Context, parent *unst
 	// We can't use Patch() because we need to ensure that the UID matches.
 	return pc.parentClient.Namespace(parent.GetNamespace()).AtomicStatusUpdate(ctx, parent, func(obj *unstructured.Unstructured) bool {
 		oldStatus := obj.UnstructuredContent()["status"]
-		if common.DeepEqual(oldStatus, status) {
+		newStatus := withLiveUpdatedCondition(status, oldStatus, updated)
+		if common.DeepEqual(oldStatus, newStatus) {
 			// Nothing to do.
 			return false
 		}
 
-		obj.UnstructuredContent()["status"] = status
+		obj.UnstructuredContent()["status"] = newStatus
 		return true
 	})
 }

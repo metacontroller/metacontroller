@@ -22,6 +22,7 @@ import (
 	v1 "metacontroller/pkg/controller/common/api/v1"
 	v2 "metacontroller/pkg/controller/common/api/v2"
 	"metacontroller/pkg/controller/composite/api/common"
+	dynamicobject "metacontroller/pkg/dynamic/object"
 	"metacontroller/pkg/logging"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -54,6 +55,21 @@ type CompositeHookResponse struct {
 	// uses it only from the sync hook. Metacontroller refuses the request if
 	// the parent has a controller reference.
 	DeleteParent bool `json:"deleteParent,omitempty"`
+
+	// UpdatedCondition is the condition Updated that the rollout sets in
+	// Status. The hook cannot set it. The status update uses it to compare
+	// the condition with the live parent.
+	UpdatedCondition *RolloutCondition `json:"-"`
+}
+
+// RolloutCondition is the condition Updated that the rollout sets, and the
+// hook status before the rollout changed it.
+type RolloutCondition struct {
+	// Condition is the condition that the rollout sets.
+	Condition *dynamicobject.StatusCondition
+	// HookStatus is a copy of the status in the hook response before the
+	// rollout set the condition. It is not nil.
+	HookStatus map[string]interface{}
 }
 
 type requestBuilder struct {

@@ -302,14 +302,6 @@ func setRolloutWaiting(latest *parentRevision, message string) error {
 	return setUpdatedCondition(latest, updatedCondition)
 }
 
-// setUpdatedCondition sets the condition in the status of the latest
-// revision. It compares the condition with the condition in the stored
-// parent, so that lastTransitionTime changes only when the status changes.
-func setUpdatedCondition(latest *parentRevision, condition *dynamicobject.StatusCondition) error {
-	stored, _ := latest.parent.Object["status"].(map[string]interface{})
-	return dynamicobject.SetConditionSince(latest.syncResult.Status, stored, condition)
-}
-
 func (pc *parentController) shouldContinueRolling(ctx context.Context, latest *parentRevision, observedChildren api.ObjectMap) error {
 	// We continue rolling only if all children claimed by the latest revision
 	// are updated and were observed in a "happy" state, according to the
