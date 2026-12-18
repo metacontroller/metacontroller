@@ -1,3 +1,10 @@
+## [4.22.9](https://github.com/metacontroller/metacontroller/compare/v4.22.8...v4.22.9) (2026-12-18)
+
+### Bug Fixes
+
+* **deps:** update alpine docker tag to v3.25.1 ([#1413](https://github.com/metacontroller/metacontroller/issues/1413)) ([cf8ce16](https://github.com/metacontroller/metacontroller/commit/cf8ce16ab833b113432644807ce1926ce5fc0813)) — @renovate-bot
+* **deps:** Update k8s deps to 1.38 ([#1424](https://github.com/metacontroller/metacontroller/issues/1424)) ([55550a5](https://github.com/metacontroller/metacontroller/commit/55550a58b8bc057da1f5de3b22ecb9fc7b78af18)), references [#1418](https://github.com/metacontroller/metacontroller/issues/1418) — @grzesuav
+
 ## [4.22.8](https://github.com/metacontroller/metacontroller/compare/v4.22.7...v4.22.8) (2026-12-18)
 
 ### Bug Fixes
