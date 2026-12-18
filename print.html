@@ -1750,6 +1750,7 @@ code and inspect the logs on your webhook server.</p>
 <ul>
 <li><a href="api/apply.html#how-metacontroller-uses-server-side-apply">How Metacontroller Uses Server-Side Apply</a></li>
 <li><a href="api/apply.html#create-of-a-child-with-server-side-apply">Create of a Child with Server-Side Apply</a></li>
+<li><a href="api/apply.html#update-of-an-observed-child-with-server-side-apply">Update of an Observed Child with Server-Side Apply</a></li>
 <li><a href="api/apply.html#recreate-update-methods-with-server-side-apply">Recreate Update Methods with Server-Side Apply</a></li>
 <li><a href="api/apply.html#example-of-server-side-apply">Example of Server-Side Apply</a></li>
 <li><a href="api/apply.html#comparison-dynamic-apply-vs-server-side-apply">Comparison: Dynamic Apply vs. Server-Side Apply</a></li>
@@ -2049,6 +2050,24 @@ send the patch.</p>
 <li><code>get</code> to read the child again after a Conflict error.</li>
 <li><code>update</code> to adopt an orphan. Only a CompositeController adopts orphans.</li>
 </ul>
+<h3 id="update-of-an-observed-child-with-server-side-apply"><a class="header" href="#update-of-an-observed-child-with-server-side-apply">Update of an Observed Child with Server-Side Apply</a></h3>
+<p>The informer can show an old child. Another client can delete this child.
+Then this client can create a different object with the same name.
+Metacontroller must not change this different object.</p>
+<p>Each server-side apply patch to an observed child contains the UID of the
+observed child. The dry-run and apply requests of the Recreate methods also
+contain the UID. The JSON patch that removes the last-applied annotation of
+dynamic apply tests the UID first.</p>
+<p>The API server does these checks:</p>
+<ul>
+<li>If the object with this name has a different UID, the API server rejects
+the patch with an <code>Invalid</code> error.</li>
+<li>If no object has this name, the API server rejects the server-side apply
+patch with a <code>Conflict</code> error. The patch does not create the deleted child
+again.</li>
+</ul>
+<p>A later sync sees the current objects. A status change of the child does not
+change the UID. Thus the patch works after a status change.</p>
 <h3 id="recreate-update-methods-with-server-side-apply"><a class="header" href="#recreate-update-methods-with-server-side-apply">Recreate Update Methods with Server-Side Apply</a></h3>
 <p>With the <code>Recreate</code> and <code>RollingRecreate</code> update methods, Metacontroller does
 these steps for each child that exists:</p>
