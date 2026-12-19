@@ -63,6 +63,12 @@ dockers_v2:
       org.opencontainers.image.created: "{{ .Date }}"
       org.opencontainers.image.revision: "{{ .FullCommit }}"
       org.opencontainers.image.licenses: "Apache-2.0"
+    # Images are multi-arch. GHCR reads the package description and license
+    # from the annotations of the image index, not from the image labels.
+    annotations: &annotations
+      org.opencontainers.image.description: "Lightweight Kubernetes controllers as a service"
+      org.opencontainers.image.source: "https://github.com/metacontroller/metacontroller"
+      org.opencontainers.image.licenses: "Apache-2.0"
 
   - id: metacontroller-distroless
     images:
@@ -77,6 +83,7 @@ dockers_v2:
       - linux/arm64
       - linux/arm/v7
     labels: *labels
+    annotations: *annotations
 
   - id: metacontroller-distroless-debug
     images:
@@ -91,6 +98,7 @@ dockers_v2:
       - linux/arm64
       - linux/arm/v7
     labels: *labels
+    annotations: *annotations
 
   - id: metacontroller-debug
     images:
@@ -104,6 +112,7 @@ dockers_v2:
       - linux/amd64
       - linux/arm64
     labels: *labels
+    annotations: *annotations
 
 checksum:
   name_template: "checksums.txt"
