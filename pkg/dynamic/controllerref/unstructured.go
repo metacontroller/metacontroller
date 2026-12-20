@@ -95,7 +95,7 @@ func (m *UnstructuredManager) adoptChild(ctx context.Context, child *unstructure
 	if err := m.CanAdopt(); err != nil {
 		return fmt.Errorf("can't adopt %v %v/%v (%v): %w", m.childKind.Kind, child.GetNamespace(), child.GetName(), child.GetUID(), err)
 	}
-	logging.Logger.Info("Adopting", "parentKind", m.parentKind.Kind, "parent", klog.KObj(m.Controller), "kind", child.GetKind(), "child", klog.KObj(child))
+	logging.Logger.Info("Adopting", "parentKind", m.parentKind.Kind, "parent", klog.KObj(m.Controller), "kind", m.childKind.Kind, "child", klog.KObj(child))
 	controllerRef := metav1.OwnerReference{
 		APIVersion:         m.parentKind.GroupVersion().String(),
 		Kind:               m.parentKind.Kind,
@@ -112,7 +112,7 @@ func (m *UnstructuredManager) adoptChild(ctx context.Context, child *unstructure
 }
 
 func (m *UnstructuredManager) releaseChild(ctx context.Context, obj *unstructured.Unstructured) error {
-	logging.Logger.Info("Releasing", "parentKind", m.parentKind.Kind, "parent", klog.KObj(m.Controller), "kind", obj.GetKind(), "child", klog.KObj(obj))
+	logging.Logger.Info("Releasing", "parentKind", m.parentKind.Kind, "parent", klog.KObj(m.Controller), "kind", m.childKind.Kind, "child", klog.KObj(obj))
 	err := atomicUpdate(ctx, m.client, obj, func(obj *unstructured.Unstructured) bool {
 		ownerRefs := removeOwnerReference(obj.GetOwnerReferences(), m.Controller.GetUID())
 		obj.SetOwnerReferences(ownerRefs)
