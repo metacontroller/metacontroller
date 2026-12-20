@@ -40,9 +40,9 @@ spec:
           # Established does not mean that the discovery of the API server
           # already shows the new resource. Then the next apply of Chainsaw
           # fails with "no matches for <group>/<version>". Wait until the
-          # discovery shows each new resource. Ask each second. All CRDs
-          # together have 30 seconds, so that the step stays in its timeout
-          # (60 seconds for kubectl wait and 30 seconds for the discovery).
+          # discovery shows each new resource.
+          # Wait one second between checks.
+          # All CRDs share one 30-second deadline for discovery retries.
           end=$(($(date +%s) + 30))
           for crd in $crds; do
             resource="$(kubectl get "$crd" -o jsonpath='{.spec.names.plural}.{.spec.group}')"
