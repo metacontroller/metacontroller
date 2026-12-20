@@ -306,8 +306,18 @@ at each sync. Metacontroller writes the error to its log.
 If the condition has `lastTransitionTime`, Metacontroller sets it to the
 current time only when the status of the condition changes. It compares the
 status with the condition in the stored parent, not with the condition in the
-hook response. If the stored parent does not have the condition, Metacontroller
-compares the status with the condition in the hook response.
+hook response. The stored parent is the parent that Metacontroller reads from
+the API server when it writes the status. If the stored parent does not have
+the condition, Metacontroller compares the status with the condition in the
+hook response.
+
+The sync hook can return `"status": null` or no `status`. Then Metacontroller
+uses an empty status. Metacontroller always adds `status.observedGeneration`.
+The rollout adds the condition `Updated`.
+
+Sometimes Metacontroller does not finalize a parent that is being deleted. For
+such a parent, Metacontroller does not do the rollout. Thus the status does
+not get the condition `Updated`.
 
 These checks apply to the rolling children that the latest revision desires.
 These are the children in the latest hook response. A child that the

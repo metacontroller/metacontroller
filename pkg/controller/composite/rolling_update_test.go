@@ -554,3 +554,24 @@ func TestSyncRollingUpdate_whenHookReturnsOtherUpdatedStatus_keepsStoredLastTran
 		t.Errorf("expected Updated=False with the stored lastTransitionTime 2026-01-02T00:00:00Z, got %v", got)
 	}
 }
+
+// The sync hook can return "status": null. Then the status of the response is
+// nil. The rollout must set the condition Updated in a new empty status. It
+// must not panic.
+func TestSyncRollingUpdate_whenHookStatusIsNull_setsUpdatedCondition(t *testing.T) {
+	strategy := &v1alpha1.CompositeControllerChildUpdateStrategy{Method: v1alpha1.ChildUpdateRollingRecreate}
+	pc, revisions, observed := newLastChildRollout(t, strategy, func(child *unstructured.Unstructured) *unstructured.Unstructured {
+		return child
+	})
+	revisions[0].syncResult.Status = nil
+
+	err := pc.syncRollingUpdate(context.Background(), revisions, observed)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	condition := getUpdatedCondition(t, revisions[0].syncResult.Status)
+	if condition.Status != "True" || condition.Reason != "OnLatestRevision" {
+		t.Errorf("expected Updated=True with reason OnLatestRevision, got Updated=%v with reason %v: %v", condition.Status, condition.Reason, condition.Message)
+	}
+}
