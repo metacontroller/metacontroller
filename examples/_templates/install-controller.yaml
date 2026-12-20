@@ -41,12 +41,13 @@ spec:
           # already shows the new resource. Then the next apply of Chainsaw
           # fails with "no matches for <group>/<version>". Wait until the
           # discovery shows each new resource.
+          # Wait one second between checks.
+          # All CRDs share one 30-second deadline for discovery retries.
+          end=$(($(date +%s) + 30))
           for crd in $crds; do
             resource="$(kubectl get "$crd" -o jsonpath='{.spec.names.plural}.{.spec.group}')"
-            tries=0
             until kubectl api-resources --api-group="${resource#*.}" -o name 2>/dev/null | grep -qxF "$resource"; do
-              tries=$((tries + 1))
-              if [ "$tries" -ge 30 ]; then
+              if [ "$(date +%s)" -ge "$end" ]; then
                 echo "The discovery does not show $resource" >&2
                 exit 1
               fi
