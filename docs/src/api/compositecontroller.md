@@ -311,11 +311,13 @@ the API server when it writes the status. If the stored parent does not have
 the condition, Metacontroller compares the status with the condition in the
 hook response.
 
-If the sync hook returns `"status": null` or no `status`, Metacontroller uses
-an empty status. It adds `status.observedGeneration` to this status. The
-rollout adds the condition `Updated`. Metacontroller does not do the rollout
-for a parent that is being deleted, if it does not finalize this parent. Then
-the status does not get the condition `Updated`.
+The sync hook can return `"status": null` or no `status`. Then Metacontroller
+uses an empty status. Metacontroller always adds `status.observedGeneration`.
+The rollout adds the condition `Updated`.
+
+Sometimes Metacontroller does not finalize a parent that is being deleted. For
+such a parent, Metacontroller does not do the rollout. Thus the status does
+not get the condition `Updated`.
 
 These checks apply to the rolling children that the latest revision desires.
 These are the children in the latest hook response. A child that the
