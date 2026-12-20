@@ -1,3 +1,10 @@
+## [4.22.10](https://github.com/metacontroller/metacontroller/compare/v4.22.9...v4.22.10) (2026-12-20)
+
+### Bug Fixes
+
+* **logging:** log the child kind of the manager in the adopt and release logs ([#1432](https://github.com/metacontroller/metacontroller/issues/1432)) ([db2fe39](https://github.com/metacontroller/metacontroller/commit/db2fe39561eb86695793f73008ffca8a37602c7f)) — @grzesuav
+* **rollout:** keep lastTransitionTime of the live parent and accept a null status ([#1407](https://github.com/metacontroller/metacontroller/issues/1407)) ([f8a96e6](https://github.com/metacontroller/metacontroller/commit/f8a96e617385550d918deeebc74e63f62113d022)) — @grzesuav
+
 ## [4.22.9](https://github.com/metacontroller/metacontroller/compare/v4.22.8...v4.22.9) (2026-12-18)
 
 ### Bug Fixes
