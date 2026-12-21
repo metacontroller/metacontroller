@@ -409,6 +409,21 @@ Instead, you should think of each entry in the list of `attachments` as being
 sent to [`kubectl apply`][kubectl apply].
 That is, you should [set only the fields that you care about](./apply.md).
 
+Metacontroller adds a controller reference to the target object to each
+attachment. A controller reference is the owner reference with
+`controller: true`. You do not have to set it. If an attachment in the
+response has an owner reference to the target object without
+`controller: true`, Metacontroller replaces this owner reference with the
+controller reference. Metacontroller keeps all other owner references.
+Without the controller reference, Metacontroller does not see the attachment
+in the next sync. Issue
+[#1412](https://github.com/metacontroller/metacontroller/issues/1412) gives
+more information.
+
+Do not set `controller: true` on an owner reference to another object. An
+object can have only one controller reference. The API server rejects an
+attachment with two controller references.
+
 You can optionally set `resyncAfterSeconds` to a value greater than 0 to request
 that the `sync` hook be called again with this particular parent object after
 some delay (specified in seconds, with decimal fractions allowed).
