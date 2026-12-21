@@ -33,7 +33,7 @@ jobs:
       - name: Find the jactionlint executable
         id: mise
         run: echo "jactionlint=$(mise which jactionlint)" >> "$GITHUB_OUTPUT"
-      - uses: jdx/jactionlint@v3.1.0
+      - uses: jdx/arbitre@v3.1.0
         with:
           executable: ${{ steps.mise.outputs.jactionlint }}
   docker-image-for-linting:
