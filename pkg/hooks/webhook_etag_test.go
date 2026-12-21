@@ -29,6 +29,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/json"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
@@ -259,5 +260,119 @@ func RunHookTest(t *testing.T, steps TestSteps) {
 		err := hook.Call(context.TODO(), request, &response)
 		assert.Equal(t, expected.err, err)
 		assert.Equal(t, expected.res, response)
+	}
+}
+
+// funcHTTPClient calls doFunc for each request.
+type funcHTTPClient struct {
+	doFunc func(req *http.Request) (*http.Response, error)
+}
+
+func (c *funcHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	return c.doFunc(req)
+}
+
+func newETagTestParent(apiVersion, uid string) *unstructured.Unstructured {
+	parent := &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": apiVersion,
+			"kind":       "Some",
+			"metadata": map[string]interface{}{
+				"name":      "name",
+				"namespace": "default",
+			},
+		},
+	}
+	parent.SetUID(types.UID(uid))
+	return parent
+}
+
+func TestCall_whenCacheEntryChangesDuringCall_returnsBodyOfSentETag(t *testing.T) {
+	logging.InitLogging(&zap.Options{})
+	tests := map[string]func() *MockResponse{
+		"304 Not Modified":        httpResponse304NotModified,
+		"412 Precondition Failed": httpResponse412NotModified,
+	}
+	for name, notModified := range tests {
+		t.Run(name, func(t *testing.T) {
+			body1 := `{"resyncAfterSeconds": 10}`
+			body2 := `{"resyncAfterSeconds": 20}`
+			request := &compositev1.CompositeHookRequest{Parent: newETagTestParent("example.com/v1", "uid-1")}
+
+			client := &funcHTTPClient{}
+			hook := &webhookExecutor{
+				client: client,
+				webhookAbstract: &webhookExecutorEtag{
+					etagCache: cache.New[eTagKey, *eTagEntry](0, 0)},
+			}
+
+			// The first call fills the cache with body1 and ETag "1".
+			client.doFunc = func(req *http.Request) (*http.Response, error) {
+				return httpResponse200(body1, "1").resp, nil
+			}
+			first := compositev1.CompositeHookResponse{}
+			assert.NoError(t, hook.Call(context.TODO(), request, &first))
+
+			// The second call sends ETag "1". Before its response comes back, a
+			// different call for the same key writes body2 with ETag "2" to the
+			// cache. Then the webhook replies "not modified" for ETag "1".
+			client.doFunc = func(req *http.Request) (*http.Response, error) {
+				assert.Equal(t, "1", req.Header.Get(headerIfNoneMatch))
+				client.doFunc = func(req *http.Request) (*http.Response, error) {
+					return httpResponse200(body2, "2").resp, nil
+				}
+				other := compositev1.CompositeHookResponse{}
+				assert.NoError(t, hook.Call(context.TODO(), request, &other))
+				assert.Equal(t, float64(20), other.ResyncAfterSeconds)
+				return notModified().resp, nil
+			}
+			second := compositev1.CompositeHookResponse{}
+			assert.NoError(t, hook.Call(context.TODO(), request, &second))
+			assert.Equal(t, float64(10), second.ResyncAfterSeconds)
+		})
+	}
+}
+
+func TestETagKeyString_whenKeyHasAllFields_returnsReadableText(t *testing.T) {
+	w := &webhookExecutorEtag{}
+	key := w.getKeyFromObject(newETagTestParent("example.com/v1", "uid-1"))
+	assert.Equal(t, "example.com/Some default/name uid=uid-1", key.String())
+}
+
+func TestGetKeyFromObject_whenGroupOrUIDDiffers_returnsDifferentKeys(t *testing.T) {
+	w := &webhookExecutorEtag{}
+	base := w.getKeyFromObject(newETagTestParent("example.com/v1", "uid-1"))
+
+	assert.NotEqual(t, base, w.getKeyFromObject(newETagTestParent("other.example.com/v1", "uid-1")))
+	assert.NotEqual(t, base, w.getKeyFromObject(newETagTestParent("example.com/v1", "uid-2")))
+	assert.Equal(t, base, w.getKeyFromObject(newETagTestParent("example.com/v2", "uid-1")))
+}
+
+func TestCall_whenObjectsDifferOnlyInGroupOrUID_doesNotShareCacheEntry(t *testing.T) {
+	logging.InitLogging(&zap.Options{})
+	hook := &webhookExecutor{
+		webhookAbstract: &webhookExecutorEtag{
+			etagCache: cache.New[eTagKey, *eTagEntry](0, 0)},
+	}
+	client := &funcHTTPClient{doFunc: func(req *http.Request) (*http.Response, error) {
+		return httpResponse200(`{"resyncAfterSeconds": 10}`, "1").resp, nil
+	}}
+	hook.client = client
+	first := compositev1.CompositeHookResponse{}
+	assert.NoError(t, hook.Call(context.TODO(),
+		&compositev1.CompositeHookRequest{Parent: newETagTestParent("example.com/v1", "uid-1")}, &first))
+
+	others := []*unstructured.Unstructured{
+		newETagTestParent("other.example.com/v1", "uid-1"),
+		newETagTestParent("example.com/v1", "uid-2"),
+	}
+	for _, other := range others {
+		client.doFunc = func(req *http.Request) (*http.Response, error) {
+			assert.Empty(t, req.Header.Get(headerIfNoneMatch), "request for %s %s must not use the cache entry of a different object", other.GetAPIVersion(), other.GetUID())
+			return httpResponse200(`{"resyncAfterSeconds": 20}`, "2").resp, nil
+		}
+		response := compositev1.CompositeHookResponse{}
+		assert.NoError(t, hook.Call(context.TODO(), &compositev1.CompositeHookRequest{Parent: other}, &response))
+		assert.Equal(t, float64(20), response.ResyncAfterSeconds)
 	}
 }
