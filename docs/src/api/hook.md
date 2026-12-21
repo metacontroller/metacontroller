@@ -57,6 +57,15 @@ If content has not changed, controller should reply with "304 Not modified" or "
 
 This logic helps save traffic and CPU time on webhook processing.
 
+For each hook, Metacontroller uses the API group, kind, namespace, and name of the
+parent or DecoratorController target as the cache key. It sends the cached ETag
+only if the object UID matches the UID in the entry. If you recreate an object,
+the first response with an ETag replaces the old entry.
+After a `304` or `412` response, Metacontroller uses the body of the entry that gave the
+`If-None-Match` value. The revisions of one CompositeController parent share one cache
+entry because the hook request has no revision ID. Because of this, the webhook
+can send `200` more frequently during a rolling update.
+
 Within a `webhook`, the `eTag` field has the following subfields:
 
     Enabled             *bool  `json:"enabled,omitempty"`

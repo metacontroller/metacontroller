@@ -159,10 +159,13 @@ func responseUnmarshallMode(mode *v1alpha1.ResponseUnmarshallMode, version *v1al
 	return *mode
 }
 
+// webhookAbstract changes the HTTP call for one webhook mode. enrichHeaders
+// returns the ETag cache entry that it used, or nil. Call adjustResponse with
+// that entry.
 type webhookAbstract interface {
-	enrichHeaders(request *http.Request, webhookRequest api.WebhookRequest)
+	enrichHeaders(request *http.Request, webhookRequest api.WebhookRequest) *eTagEntry
 	isStatusSupported(request *http.Request, response *http.Response) bool
-	adjustResponse(request *http.Request, webhookRequest api.WebhookRequest, responseBody []byte, response *http.Response) ([]byte, error)
+	adjustResponse(request *http.Request, webhookRequest api.WebhookRequest, sentEntry *eTagEntry, responseBody []byte, response *http.Response) ([]byte, error)
 }
 
 type webhookExecutor struct {
@@ -207,7 +210,7 @@ func (w *webhookExecutor) Call(ctx context.Context, webhookRequest api.WebhookRe
 	if w.authHeader != "" {
 		request.Header.Set("Authorization", w.authHeader)
 	}
-	w.webhookAbstract.enrichHeaders(request, webhookRequest)
+	sentEntry := w.webhookAbstract.enrichHeaders(request, webhookRequest)
 
 	response, err := w.client.Do(request)
 	if err != nil {
@@ -241,7 +244,7 @@ func (w *webhookExecutor) Call(ctx context.Context, webhookRequest api.WebhookRe
 		return fmt.Errorf("unsupported status code: %d body: %s", response.StatusCode, responseBody)
 	}
 
-	responseBody, err = w.webhookAbstract.adjustResponse(request, webhookRequest, responseBody, response)
+	responseBody, err = w.webhookAbstract.adjustResponse(request, webhookRequest, sentEntry, responseBody, response)
 	if err != nil {
 		return err
 	}
