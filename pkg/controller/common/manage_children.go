@@ -325,21 +325,6 @@ func NewApplier(client *dynamicclientset.ResourceClient, ssaOptions *ApplyOption
 	}
 }
 
-func sanitizeForSSACompare(obj *unstructured.Unstructured) *unstructured.Unstructured {
-	c := obj.DeepCopy()
-
-	// Remove metadata fields that are known to be read-only, system fields,
-	// so that they don't cause cache misses or SSA conflicts.
-	// Remove status because we don't currently support a parent changing status of
-	// its children.
-	removeSystemFieldsAndStatus(c)
-
-	// prevent setting last applied values in the new object
-	nullifyLastAppliedAnnotation(c)
-
-	return c
-}
-
 func updateChildren(ctx context.Context, client *dynamicclientset.ResourceClient, updateStrategy ChildUpdateStrategy, parent *unstructured.Unstructured, observed, desired map[string]*unstructured.Unstructured, ssaOptions *ApplyOptions) error {
 	var errs []error
 
@@ -376,14 +361,16 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 
 	h.claimOwnership(op)
 
-	var desiredHash uint64
-	var err error
-	op.desired, _, desiredHash, err = ssaApplyData(op.desired)
+	sanitized, desiredData, desiredHash, err := ssaApplyData(op.desired)
 	if err != nil {
 		return err
 	}
+	op.desired = sanitized
 	cacheKeyName := lastUpdateCacheKey(h.client, op.desired)
 	method := op.updateStrategy.GetMethod(h.client.Group, h.client.Kind)
+	if wait, err := h.retryRecreateBaseline(ctx, op, cacheKeyName, method); wait || err != nil {
+		return err
+	}
 
 	storeState := func(obj *unstructured.Unstructured) {
 		lastUpdatedCache.Set(cacheKeyName, method, desiredHash, obj.GetGeneration(), obj.GetResourceVersion(), obj.GetUID(), ownedFieldsHash(obj, h.ssaOptions.FieldManager))
@@ -443,7 +430,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 			// and recreate can disturb some resources, for example Jobs and
 			// Pods.
 			unchanged := desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKeyName, op.observed, desiredHash)
-			decision, err := h.recreateDecision(ctx, op, unchanged)
+			decision, err := h.recreateDecision(ctx, op, desiredData, unchanged)
 			if err != nil {
 				return err
 			}
@@ -524,7 +511,7 @@ func (h *ServerSideApply) Apply(ctx context.Context, op *ApplyOperation) error {
 		// another object with this name can exist. createChild does not
 		// change such an object (issue 1383).
 		logging.Logger.Info("Creating", "parent", describeObject(op.parent), "child", describeObject(op.desired))
-		return h.createChild(ctx, op, cacheKeyName, method, desiredHash, storeState)
+		return h.createChild(ctx, op, cacheKeyName, method, desiredHash, desiredData, storeState)
 	}
 
 	// update the object using server-side apply
