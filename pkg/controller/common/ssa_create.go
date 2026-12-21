@@ -238,8 +238,11 @@ var errChildLost = errors.New("another client released, deleted, or replaced the
 // checkSameChild returns errChildLost if current is not the live child that
 // original shows. Then current has a different UID, a different controller,
 // or a deletionTimestamp. The function compares the controller with the
-// controller of original and not with the parent, because a hook can return
-// an owner reference without controller (issue 1412).
+// controller of original and not with the parent, because a mutating
+// admission can change the controller reference of the create. The desired
+// child always has a controller reference to the parent. See addControllerRef
+// and issue 1412. The API server rejects a child with two controller
+// references.
 func checkSameChild(original, current *unstructured.Unstructured) error {
 	switch {
 	case current.GetUID() != original.GetUID():

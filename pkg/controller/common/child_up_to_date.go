@@ -21,25 +21,100 @@ import (
 	"encoding/json"
 
 	"metacontroller/pkg/apis/metacontroller/v1alpha1"
+	dynamicapply "metacontroller/pkg/dynamic/apply"
 	dynamicclientset "metacontroller/pkg/dynamic/clientset"
 
 	"github.com/cespare/xxhash/v2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
-// addControllerRef adds a controller reference to the parent in obj, if obj
-// does not have it.
+// addControllerRef makes sure that obj has a controller reference to the
+// parent. If obj has an owner reference to the parent with controller set to
+// true, the function does not change obj. The function replaces each owner
+// reference to the parent without controller set to true with one controller
+// reference to the parent (issue 1412). The controller reference goes to the
+// position of the first replaced reference. If obj has no owner reference to
+// the parent, the function adds the controller reference at the end. The
+// function keeps all owner references to other objects.
 func addControllerRef(parent, obj *unstructured.Unstructured) {
 	controllerRef := MakeControllerRef(parent)
+	// GetOwnerReferences returns a new slice, so a change to it does not
+	// change obj.
 	ownerRefs := obj.GetOwnerReferences()
 	for _, ref := range ownerRefs {
-		if ref.UID == controllerRef.UID {
-			return // already owned
+		if ref.UID == controllerRef.UID && ref.Controller != nil && *ref.Controller {
+			return // already controlled by the parent
 		}
 	}
-	ownerRefs = append(ownerRefs, *controllerRef)
-	obj.SetOwnerReferences(ownerRefs)
+	result := make([]metav1.OwnerReference, 0, len(ownerRefs)+1)
+	added := false
+	for _, ref := range ownerRefs {
+		if ref.UID != controllerRef.UID {
+			result = append(result, ref)
+			continue
+		}
+		if !added {
+			result = append(result, *controllerRef)
+			added = true
+		}
+	}
+	if !added {
+		result = append(result, *controllerRef)
+	}
+	obj.SetOwnerReferences(result)
+}
+
+// dynamicApplyDesired returns the desired child for the 3-way merge of
+// dynamic apply. observed is the live child, or nil for a create.
+//
+// The 3-way merge takes the controller field of an owner reference from
+// desired. It also removes an owner reference that the last-applied
+// annotation of observed has and desired does not have. Thus the function
+// returns a copy of desired with the controller reference to the parent
+// (see addControllerRef) in two cases:
+//   - desired has an owner reference to the parent. Else a hook that sets
+//     controller to false removes the controller reference (issue 1412).
+//   - The last-applied annotation of observed has an owner reference to the
+//     parent. Else a hook that no longer returns this owner reference
+//     removes the controller reference.
+//
+// In all other cases, the merge does not change the controller reference,
+// and the function returns desired.
+func dynamicApplyDesired(parent, observed, desired *unstructured.Unstructured) *unstructured.Unstructured {
+	if !hasOwnerRefTo(parent, desired) && !lastAppliedHasOwnerRefTo(parent, observed) {
+		return desired
+	}
+	owned := desired.DeepCopy()
+	addControllerRef(parent, owned)
+	return owned
+}
+
+// hasOwnerRefTo returns true if obj has an owner reference with the UID of
+// parent.
+func hasOwnerRefTo(parent, obj *unstructured.Unstructured) bool {
+	for _, ref := range obj.GetOwnerReferences() {
+		if ref.UID == parent.GetUID() {
+			return true
+		}
+	}
+	return false
+}
+
+// lastAppliedHasOwnerRefTo returns true if the last-applied annotation of
+// observed has an owner reference with the UID of parent. It returns false if
+// observed is nil or if the annotation is not valid. ApplyUpdate returns the
+// error of an annotation that is not valid.
+func lastAppliedHasOwnerRefTo(parent, observed *unstructured.Unstructured) bool {
+	if observed == nil {
+		return false
+	}
+	lastApplied, err := dynamicapply.GetLastApplied(observed)
+	if err != nil || lastApplied == nil {
+		return false
+	}
+	return hasOwnerRefTo(parent, &unstructured.Unstructured{Object: lastApplied})
 }
 
 // ssaApplyData returns the object that server-side apply sends for desired,
@@ -90,7 +165,7 @@ func ChildIsUpToDate(
 	dryRun bool,
 ) (bool, error) {
 	if applyOptions == nil || applyOptions.Strategy != ApplyStrategyServerSideApply {
-		updated, err := ApplyUpdate(observed, desired)
+		updated, err := ApplyUpdate(observed, dynamicApplyDesired(parent, observed, desired))
 		if err != nil {
 			return false, err
 		}

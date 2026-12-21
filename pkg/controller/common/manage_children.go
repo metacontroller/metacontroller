@@ -591,7 +591,7 @@ func (h *baseApply) childUpdateOnDelete(ctx context.Context, op *ApplyOperation)
 func (h *DynamicApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	if op.observed != nil {
 		// Update
-		newObj, err := ApplyUpdate(op.observed, op.desired)
+		newObj, err := ApplyUpdate(op.observed, dynamicApplyDesired(op.parent, op.observed, op.desired))
 		if err != nil {
 			return err
 		}
@@ -653,6 +653,11 @@ func (h *DynamicApply) Apply(ctx context.Context, op *ApplyOperation) error {
 	// a 3-way merge upon update, in the style of "kubectl apply".
 	//
 	// Make sure this happens before we add anything else to the object.
+	// The only exception is an owner reference to the parent from the
+	// hook. The update path merges the same object (dynamicApplyDesired),
+	// so the annotation must contain it. Else the first update after the
+	// create changes only the annotation.
+	op.desired = dynamicApplyDesired(op.parent, nil, op.desired)
 	if err := dynamicapply.SetLastApplied(op.desired, sanitizeLastApplied(op.desired.UnstructuredContent())); err != nil {
 		return err
 	}

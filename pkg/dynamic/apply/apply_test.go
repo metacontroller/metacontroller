@@ -31,6 +31,27 @@ func TestMerge(t *testing.T) {
 		name, observed, lastApplied, desired, want string
 	}{
 		{
+			name:        "parent first",
+			observed:    `{"metadata":{"ownerReferences":[{"name":"a","uid":"1"},{"name":"a","uid":"2"}]}}`,
+			lastApplied: `{}`,
+			desired:     `{"metadata":{"ownerReferences":[{"name":"a","uid":"1","controller":true},{"name":"a","uid":"2"}]}}`,
+			want:        `{"metadata":{"ownerReferences":[{"name":"a","uid":"1","controller":true},{"name":"a","uid":"2"}]}}`,
+		},
+		{
+			name:        "parent last",
+			observed:    `{"metadata":{"ownerReferences":[{"name":"a","uid":"2"},{"name":"a","uid":"1"}]}}`,
+			lastApplied: `{}`,
+			desired:     `{"metadata":{"ownerReferences":[{"name":"a","uid":"2"},{"name":"a","uid":"1","controller":true}]}}`,
+			want:        `{"metadata":{"ownerReferences":[{"name":"a","uid":"2"},{"name":"a","uid":"1","controller":true}]}}`,
+		},
+		{
+			name:        "merge ownerReferences in spec by name",
+			observed:    `{"spec":{"ownerReferences":[{"name":"a","uid":"1","keep":true}]}}`,
+			lastApplied: `{}`,
+			desired:     `{"spec":{"ownerReferences":[{"name":"a","uid":"2"}]}}`,
+			want:        `{"spec":{"ownerReferences":[{"name":"a","uid":"2","keep":true}]}}`,
+		},
+		{
 			name:        "empty",
 			observed:    `{}`,
 			lastApplied: `{}`,

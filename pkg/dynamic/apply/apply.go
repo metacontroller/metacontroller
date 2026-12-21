@@ -133,7 +133,7 @@ func mergeObject(fieldPath string, destination, lastApplied, desired map[string]
 
 func mergeArray(fieldPath string, destination, lastApplied, desired []interface{}) (interface{}, error) {
 	// If it looks like a list map, use the special merge.
-	if mergeKey := detectListMapKey(destination, lastApplied, desired); mergeKey != "" {
+	if mergeKey := detectListMapKey(fieldPath, destination, lastApplied, desired); mergeKey != "" {
 		return mergeListMap(fieldPath, mergeKey, destination, lastApplied, desired)
 	}
 
@@ -220,7 +220,7 @@ var knownMergeKeys = []string{
 // You pass in all known examples of values for the field.
 // If a likely merge key can be found, we return it.
 // Otherwise, we return an empty string.
-func detectListMapKey(lists ...[]interface{}) string {
+func detectListMapKey(fieldPath string, lists ...[]interface{}) string {
 	// Remember the set of keys that every object has in common.
 	var commonKeys map[string]bool
 
@@ -248,6 +248,11 @@ func detectListMapKey(lists ...[]interface{}) string {
 				}
 			}
 		}
+	}
+
+	// Kubernetes identifies owners by UID. Different owners can have the same name.
+	if fieldPath == "[metadata][ownerReferences]" && commonKeys["uid"] {
+		return "uid"
 	}
 
 	// If all objects have one of the known conventional merge keys in common,
