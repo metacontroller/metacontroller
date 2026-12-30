@@ -1,3 +1,11 @@
+## [4.22.12](https://github.com/metacontroller/metacontroller/compare/v4.22.11...v4.22.12) (2026-12-30)
+
+### Bug Fixes
+
+* [#1412](https://github.com/metacontroller/metacontroller/issues/1412) - give each child a controller reference to the parent ([#1438](https://github.com/metacontroller/metacontroller/issues/1438)) ([7fabec3](https://github.com/metacontroller/metacontroller/commit/7fabec31238acc21e588a66152af461672429189)) — @grzesuav
+* **hooks:** [#1370](https://github.com/metacontroller/metacontroller/issues/1370) - return the cached body of the sent ETag ([#1437](https://github.com/metacontroller/metacontroller/issues/1437)) ([dada6f0](https://github.com/metacontroller/metacontroller/commit/dada6f0452882779848f371aac1cc1cbb23f6050)) — @grzesuav
+* Update deps ([#1443](https://github.com/metacontroller/metacontroller/issues/1443)) ([5e9f3cd](https://github.com/metacontroller/metacontroller/commit/5e9f3cd90772bde62d28753823e6fd3513fbd1a6)) — @grzesuav
+
 ## [4.22.11](https://github.com/metacontroller/metacontroller/compare/v4.22.10...v4.22.11) (2026-12-30)
 
 ### Bug Fixes
