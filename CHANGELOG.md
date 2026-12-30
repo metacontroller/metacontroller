@@ -1,3 +1,9 @@
+## [4.22.11](https://github.com/metacontroller/metacontroller/compare/v4.22.10...v4.22.11) (2026-12-30)
+
+### Bug Fixes
+
+* **ssa:** [#1376](https://github.com/metacontroller/metacontroller/issues/1376) - keep children changed by admission on create ([#1410](https://github.com/metacontroller/metacontroller/issues/1410)) ([e824838](https://github.com/metacontroller/metacontroller/commit/e824838137838dadfb9f569520d1306112da6002)) — @grzesuav
+
 ## [4.22.10](https://github.com/metacontroller/metacontroller/compare/v4.22.9...v4.22.10) (2026-12-20)
 
 ### Bug Fixes
