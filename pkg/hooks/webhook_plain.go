@@ -24,13 +24,14 @@ import (
 type webhookExecutorPlain struct {
 }
 
-func (w *webhookExecutorPlain) enrichHeaders(request *http.Request, webhookRequest api.WebhookRequest) {
-	// do nothing
+func (w *webhookExecutorPlain) enrichHeaders(request *http.Request, webhookRequest api.WebhookRequest) *eTagEntry {
+	return nil
 }
 
 func (w *webhookExecutorPlain) adjustResponse(
 	request *http.Request,
 	webhookRequest api.WebhookRequest,
+	sentEntry *eTagEntry,
 	responseBody []byte,
 	response *http.Response) ([]byte, error) {
 	return responseBody, nil
