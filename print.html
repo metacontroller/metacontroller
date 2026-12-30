@@ -4309,6 +4309,14 @@ has the following fields:</p>
 Metacontrollers that support &quot;ETag&quot; should send the &quot;If-None-Match&quot; header with value of ETag of cached content.
 If content has not changed, controller should reply with &quot;304 Not modified&quot; or &quot;412 Precondition Failed&quot;, otherwise it sends 200 with &quot;ETag&quot; header.</p>
 <p>This logic helps save traffic and CPU time on webhook processing.</p>
+<p>For each hook, Metacontroller uses the API group, kind, namespace, and name of the
+parent or DecoratorController target as the cache key. It sends the cached ETag
+only if the object UID matches the UID in the entry. If you recreate an object,
+the first response with an ETag replaces the old entry.
+After a <code>304</code> or <code>412</code> response, Metacontroller uses the body of the entry that gave the
+<code>If-None-Match</code> value. The revisions of one CompositeController parent share one cache
+entry because the hook request has no revision ID. Because of this, the webhook
+can send <code>200</code> more frequently during a rolling update.</p>
 <p>Within a <code>webhook</code>, the <code>eTag</code> field has the following subfields:</p>
 <pre><code>Enabled             *bool  `json:&quot;enabled,omitempty&quot;`
 CacheTimeoutSeconds *int32 `json:&quot;cacheTimeoutSeconds,omitempty&quot;`
