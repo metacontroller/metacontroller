@@ -117,7 +117,7 @@ func ssaCreate(ctx context.Context, client dynamic.ResourceInterface, fieldManag
 // cache entry for the result. ServerSideApply.Apply calls it if the informer
 // does not show the child. storeState stores the entry of a child that
 // matches the desired child.
-func (h *ServerSideApply) createChild(ctx context.Context, op *ApplyOperation, cacheKeyName string, method v1alpha1.ChildUpdateMethod, desiredHash uint64, storeState func(*unstructured.Unstructured)) error {
+func (h *ServerSideApply) createChild(ctx context.Context, op *ApplyOperation, cacheKeyName string, method v1alpha1.ChildUpdateMethod, desiredHash uint64, desiredData []byte, storeState func(*unstructured.Unstructured)) error {
 	created, liveMatch, err := ssaCreate(ctx, h.client.Namespace(op.desired.GetNamespace()), h.ssaOptions.FieldManager, op.desired)
 	if created == nil {
 		if apierrors.IsAlreadyExists(err) {
@@ -138,7 +138,11 @@ func (h *ServerSideApply) createChild(ctx context.Context, op *ApplyOperation, c
 		return err
 	}
 	storeState(created)
-	return nil
+	if !isRecreateMethod(method) {
+		return nil
+	}
+	baseline := recreateBaseline(created, op.parent, h.ssaOptions.FieldManager, desiredData)
+	return h.persistNewRecreateBaseline(ctx, op.parent, created, cacheKeyName, baseline)
 }
 
 // recoverManagedFieldsMove moves the managed fields of the create if an

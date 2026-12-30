@@ -51,20 +51,23 @@ const fieldManager = "metacontroller"
 const stableWindow = 5 * time.Second
 
 // recreateWebhookCase describes a test of the Recreate update method with a
-// mutating admission webhook. The webhook changes each Pod only on CREATE.
+// mutating admission webhook.
 type recreateWebhookCase struct {
 	// name is the namespace, the Pod name, and the controller name.
 	name string
 	// parentKind is the kind of the parent CRD.
 	parentKind string
 	// createPatch is the JSON patch that the webhook gives for each CREATE.
-	createPatch string
+	createPatch   string
+	baselinePatch string
 	// wantDryRunInvalid tells if a forced server-side apply dry-run of the
 	// desired Pod gets an Invalid error.
 	wantDryRunInvalid bool
 	// wantContainers are the names of the containers that each Pod must have
 	// after the webhook changes it.
 	wantContainers []string
+	// wantImage is the image of the main container after admission.
+	wantImage string
 }
 
 // desiredWebhookTestPod returns the Pod that the sync hook returns. An empty
@@ -92,11 +95,13 @@ func desiredWebhookTestPod(namespace, name string, labels map[string]string, wor
 	return pod
 }
 
-// registerCreateMutation starts a mutating admission webhook. The webhook
-// gives patch for each CREATE of a Pod in namespace. It does not change an
-// UPDATE. The function returns when the API server calls the webhook.
-func registerCreateMutation(t *testing.T, f *framework.Fixture, namespace, patch string) {
+// registerPodMutation waits for the API server to call the webhook.
+func registerPodMutation(t *testing.T, f *framework.Fixture, namespace, patch, baselinePatch string) {
 	t.Helper()
+	operations := []admissionregistrationv1.OperationType{admissionregistrationv1.Create}
+	if baselinePatch != "" {
+		operations = append(operations, admissionregistrationv1.Update)
+	}
 	srv, caPEM := f.ServeWebhookTLS(func(body []byte) ([]byte, error) {
 		review := admissionv1.AdmissionReview{}
 		if err := json.Unmarshal(body, &review); err != nil {
@@ -105,6 +110,20 @@ func registerCreateMutation(t *testing.T, f *framework.Fixture, namespace, patch
 		response := &admissionv1.AdmissionResponse{UID: review.Request.UID, Allowed: true}
 		if review.Request.Operation == admissionv1.Create {
 			response.Patch = []byte(patch)
+		} else {
+			var oldPod, newPod v1.Pod
+			if err := json.Unmarshal(review.Request.OldObject.Raw, &oldPod); err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(review.Request.Object.Raw, &newPod); err != nil {
+				return nil, err
+			}
+			const key = "metacontroller.io/ssa-recreate-baseline"
+			if oldPod.Annotations[key] == "" && newPod.Annotations[key] != "" {
+				response.Patch = []byte(baselinePatch)
+			}
+		}
+		if len(response.Patch) > 0 {
 			response.PatchType = ptr.To(admissionv1.PatchTypeJSONPatch)
 		}
 		review.Request = nil
@@ -115,13 +134,13 @@ func registerCreateMutation(t *testing.T, f *framework.Fixture, namespace, patch
 	config := &admissionregistrationv1.MutatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{Name: namespace},
 		Webhooks: []admissionregistrationv1.MutatingWebhook{{
-			Name: "create-only.metacontroller.test",
+			Name: "pod-mutation.metacontroller.test",
 			ClientConfig: admissionregistrationv1.WebhookClientConfig{
 				URL:      ptr.To(srv.URL),
 				CABundle: caPEM,
 			},
 			Rules: []admissionregistrationv1.RuleWithOperations{{
-				Operations: []admissionregistrationv1.OperationType{admissionregistrationv1.Create},
+				Operations: operations,
 				Rule: admissionregistrationv1.Rule{
 					APIGroups:   []string{""},
 					APIVersions: []string{"v1"},
@@ -167,7 +186,7 @@ func runRecreateWebhookCase(t *testing.T, c recreateWebhookCase) {
 	defer f.TearDown()
 	labels := map[string]string{"test": c.name}
 	f.CreateGracePeriodNamespace(c.name)
-	registerCreateMutation(t, f, c.name, c.createPatch)
+	registerPodMutation(t, f, c.name, c.createPatch, c.baselinePatch)
 	pods := f.Clientset().CoreV1().Pods(c.name)
 	var workingDir atomic.Pointer[string]
 	workingDir.Store(ptr.To(""))
@@ -194,11 +213,16 @@ func runRecreateWebhookCase(t *testing.T, c recreateWebhookCase) {
 	if _, err := parentClient.Namespace(c.name).Create(context.TODO(), parent, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	pod := waitForPod(t, f, c.name, func(*v1.Pod) bool { return true })
+	pod := waitForPod(t, f, c.name, func(pod *v1.Pod) bool {
+		return pod.Annotations["metacontroller.io/ssa-recreate-baseline"] != ""
+	})
 	if pod.Annotations["test.metacontroller.io/mutated"] != "true" {
 		t.Fatalf("the webhook did not change the Pod: %v", pod.Annotations)
 	}
 	requireContainers(t, pod, c.wantContainers)
+	if c.wantImage != "" && pod.Spec.Containers[0].Image != c.wantImage {
+		t.Fatalf("main container image = %q, want %q", pod.Spec.Containers[0].Image, c.wantImage)
+	}
 	uid := pod.UID
 	for _, entry := range pod.ManagedFields {
 		t.Logf("managedFields: manager=%q operation=%q fields=%s", entry.Manager, entry.Operation, entry.FieldsV1.String())
@@ -207,7 +231,12 @@ func runRecreateWebhookCase(t *testing.T, c recreateWebhookCase) {
 	// Send the server-side apply dry-run that Metacontroller sends.
 	desired := desiredWebhookTestPod(c.name, c.name, labels, "")
 	desired.SetOwnerReferences(pod.OwnerReferences)
-	desired.SetResourceVersion(pod.ResourceVersion)
+	if c.baselinePatch == "" {
+		desired.SetResourceVersion(pod.ResourceVersion)
+	} else {
+		// The second annotation write can change the resource version.
+		desired.SetUID(pod.UID)
+	}
 	data, err := json.Marshal(desired)
 	if err != nil {
 		t.Fatal(err)
@@ -239,12 +268,16 @@ func runRecreateWebhookCase(t *testing.T, c recreateWebhookCase) {
 	// Pod one time, and then keep the new Pod.
 	workingDir.Store(ptr.To("/tmp"))
 	pod = waitForPod(t, f, c.name, func(pod *v1.Pod) bool {
-		return pod.UID != uid && pod.Spec.Containers[0].WorkingDir == "/tmp"
+		return pod.UID != uid && pod.Spec.Containers[0].WorkingDir == "/tmp" &&
+			pod.Annotations["metacontroller.io/ssa-recreate-baseline"] != ""
 	})
 	if pod.Annotations["test.metacontroller.io/mutated"] != "true" {
 		t.Fatalf("the webhook did not change the new Pod: %v", pod.Annotations)
 	}
 	requireContainers(t, pod, c.wantContainers)
+	if c.wantImage != "" && pod.Spec.Containers[0].Image != c.wantImage {
+		t.Fatalf("replacement container image = %q, want %q", pod.Spec.Containers[0].Image, c.wantImage)
+	}
 	uid = pod.UID
 	changePodGeneration(t, f, c.name, 1800)
 	requireSameUID(t, f, c.name, uid)
@@ -362,5 +395,31 @@ func TestRecreate_whenWebhookChangesImmutableFieldOnCreate_keepsChild(t *testing
 		]`,
 		wantDryRunInvalid: true,
 		wantContainers:    []string{"main"},
+	})
+}
+
+// TestRecreate_whenWebhookChangesMutableFieldOnCreate_keepsChild tests that
+// a differing update dry run does not replace a Pod with the admitted image.
+func TestRecreate_whenWebhookChangesMutableFieldOnCreate_keepsChild(t *testing.T) {
+	runRecreateWebhookCase(t, recreateWebhookCase{
+		name:       "ssa-recreate-webhook-mutable",
+		parentKind: "SSARecreateWebhookMutableParent",
+		createPatch: `[
+			{"op":"add","path":"/metadata/annotations","value":{"test.metacontroller.io/mutated":"true"}},
+			{"op":"replace","path":"/spec/containers/0/image","value":"busybox:1.36"}
+		]`,
+		wantContainers: []string{"main"},
+		wantImage:      "busybox:1.36",
+	})
+}
+
+func TestRecreate_whenWebhookChangesImageOnBaselineWrite_keepsChild(t *testing.T) {
+	runRecreateWebhookCase(t, recreateWebhookCase{
+		name:           "ssa-recreate-webhook-update",
+		parentKind:     "SSARecreateWebhookUpdateParent",
+		createPatch:    `[{"op":"add","path":"/metadata/annotations","value":{"test.metacontroller.io/mutated":"true"}}]`,
+		baselinePatch:  `[{"op":"replace","path":"/spec/containers/0/image","value":"busybox:1.36"}]`,
+		wantContainers: []string{"main"},
+		wantImage:      "busybox:1.36",
 	})
 }

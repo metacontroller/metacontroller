@@ -42,6 +42,22 @@ func addControllerRef(parent, obj *unstructured.Unstructured) {
 	obj.SetOwnerReferences(ownerRefs)
 }
 
+func sanitizeForSSACompare(obj *unstructured.Unstructured) *unstructured.Unstructured {
+	c := obj.DeepCopy()
+
+	// Remove metadata fields that are known to be read-only, system fields,
+	// so that they don't cause cache misses or SSA conflicts.
+	// Remove status because we don't currently support a parent changing status of
+	// its children.
+	removeSystemFieldsAndStatus(c)
+
+	// prevent setting last applied values in the new object
+	nullifyLastAppliedAnnotation(c)
+	stripRecreateBaseline(c)
+
+	return c
+}
+
 // ssaApplyData returns the object that server-side apply sends for desired,
 // its JSON, and the hash of the JSON. The hash is the key in lastUpdatedCache.
 // The function does not change desired.
@@ -101,7 +117,7 @@ func ChildIsUpToDate(
 	// hash is the same.
 	owned := desired.DeepCopy()
 	addControllerRef(parent, owned)
-	sanitized, _, desiredHash, err := ssaApplyData(owned)
+	sanitized, desiredData, desiredHash, err := ssaApplyData(owned)
 	if err != nil {
 		return false, err
 	}
@@ -115,7 +131,9 @@ func ChildIsUpToDate(
 	}
 
 	result, err := ssaDryRunMatches(ctx, client, applyOptions.FieldManager, observed, sanitized)
-	keep := apierrors.IsInvalid(err) && isRecreateMethod(method) && desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash)
+	keep := isRecreateMethod(method) && ((err == nil && !result.equal) || apierrors.IsInvalid(err)) &&
+		recreateKeepReason(observed, parent, applyOptions.FieldManager, desiredData, err != nil,
+			desiredUnchangedSinceLastApply(lastUpdatedCache, cacheKey, observed, desiredHash)) != ""
 	if ok && !entry.liveMatch && entry.method == method && cacheEntryMatches(entry, observed, desiredHash, applyOptions.FieldManager) && dryRunNeedsApply(method, result, err, keep) {
 		// The entry is from a sync that did not apply, for example after a
 		// Forbidden dry-run. Such an entry stops ServerSideApply.Apply until

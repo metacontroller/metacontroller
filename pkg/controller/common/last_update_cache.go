@@ -52,7 +52,7 @@ type lastUpdate struct {
 	//   - After an in-place apply (ssaRecreateApply). If admission rejects
 	//     this apply with Forbidden, BadRequest, or Invalid, Metacontroller
 	//     keeps the child and stores the entry from the observed child.
-	//   - After the Invalid dry run of issue 1376 (ssaRecreateKeep).
+	//   - After a dry run that keeps the child based on creation history.
 	// In each case, Metacontroller keeps the child as it is, so the rollout
 	// must not wait for it. A sync that does not apply sets liveMatch to
 	// false. A rolling update uses this field. See ChildIsUpToDate.
@@ -63,6 +63,7 @@ type lastUpdate struct {
 	// ownedFieldsHash is the hash of the server-side apply managedFields
 	// entry of Metacontroller. See ownedFieldsHash.
 	ownedFieldsHash uint64
+	pendingBaseline *pendingRecreateBaseline
 }
 
 type LastUpdateCache struct {
